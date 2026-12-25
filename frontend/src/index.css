@@ -1,0 +1,62 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--card);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--muted);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --primary: oklch(0.922 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+}
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  body { @apply bg-background text-foreground text-sm antialiased; }
+  button:not(:disabled), [role="option"] { cursor: pointer; }
+  input[type="datetime-local"] { min-width: 0; }
+  h1 { @apply text-2xl font-semibold tracking-tight; }
+  h2 { @apply text-base font-semibold; }
+  th { @apply h-11 text-left text-xs font-medium text-muted-foreground whitespace-nowrap; }
+  th, td { @apply px-4 py-3; }
+  tr + tr, tbody tr { @apply border-t; }
+  table { @apply w-full text-sm; }
+}
+@layer components {
+  .toolbar { @apply flex flex-wrap items-center gap-2; }
+  .stack { @apply flex flex-col gap-4; }
+  .actions { @apply flex flex-wrap justify-end gap-2; }
+  .sub { @apply text-xs leading-5 text-muted-foreground; }
+  .box { @apply rounded-xl border; }
+  .row { @apply hover:bg-muted/40 transition-colors cursor-pointer; }
+  .pair { @apply grid grid-cols-1 sm:grid-cols-2 gap-3; }
+  .cell-icon { @apply grid size-9 shrink-0 place-items-center rounded-lg border bg-muted/40; }
+  .notice { @apply rounded-lg border bg-muted/50 px-3 py-2 text-sm whitespace-pre-wrap break-words; }
+  .warn { @apply text-destructive text-sm break-words; }
+  .section { @apply border-t pt-5 flex flex-col gap-3; }
+  .page { @apply mx-auto w-full max-w-[1400px] px-4 py-6 md:p-8 lg:px-10; }
+}

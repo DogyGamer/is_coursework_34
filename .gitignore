@@ -1,0 +1,13 @@
+target/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+data/
+logs/
+application.properties
+*.iml
+*.jtl
+*.log
+.idea/
+.DS_Store

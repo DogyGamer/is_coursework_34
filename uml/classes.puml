@@ -1,0 +1,130 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam monochrome true
+skinparam classAttributeIconSize 0
+skinparam packageStyle folder
+skinparam defaultFontName Arial
+skinparam defaultFontSize 15
+skinparam classFontSize 17
+skinparam dpi 160
+skinparam nodesep 25
+skinparam ranksep 40
+hide empty members
+hide circle
+set separator none
+
+package "Представление · React и shadcn/ui" {
+  class Workspace <<компонент>> {
+    user : User
+    page : Page
+    + navigate(page)
+  }
+  class RequestCard <<компонент>> {
+    snapshot : Card
+    + copy()
+  }
+  class Dashboard <<компонент>>
+  class Inventory <<компонент>>
+  class Catalog <<компонент>>
+  Workspace --> RequestCard
+  Workspace --> Dashboard
+  Workspace --> Inventory
+  Workspace --> Catalog
+}
+
+package "Spring MVC" {
+  class RequestController {
+    + dashboard(days)
+    + page()
+    + card(id)
+    + submit(form)
+    + give(id, version, assets, act)
+    + accept(id, version, asset, form)
+  }
+  class InventoryController {
+    + catalog(starts, ends)
+    + assets()
+    + stock(item, form)
+  }
+  class SessionController {
+    + csrf(token, principal)
+    + me()
+  }
+  class Changes {
+    - version : String
+    + watch(since)
+    + committed(event)
+  }
+}
+
+package "Сервисы" {
+  class RequestService {
+    + dashboard(days)
+    + detail(id)
+    + decide(id, version, form)
+    + book(id, version, form)
+    + give(id, version, assets, act)
+    + accept(id, version, asset, form)
+    - lock(id, version, user)
+  }
+  class InventoryService {
+    + catalog(starts, ends)
+    + add(item, number)
+    + change(id, working)
+    - office()
+  }
+  class Employees {
+    + current() : Employee
+    + actor() : Employee
+  }
+}
+
+package "Хранение" {
+  class RequestRepository {
+    + card(id, user)
+    + version(id)
+    + history(id)
+    + choices(id, office)
+  }
+  class DashboardRepository {
+    + overview(manager, days)
+  }
+  class Operations {
+    + submit(form)
+    + edit(id, revision, form)
+    + cancel(id)
+    + book(id, asset, replace)
+    + give(id, act, assets)
+    + accept(id, form)
+  }
+  class ActStore {
+    - directory : Path
+    + save(act) : String
+    + open(path)
+  }
+  class InventoryRepository {
+    + catalog()
+    + onDates(starts, ends)
+    + assets(office)
+    + stock(office, item, previous, quantity)
+  }
+}
+
+Dashboard ..> RequestController
+RequestCard ..> RequestController : HTTP
+Workspace ..> Changes : long polling
+Workspace ..> SessionController
+Inventory ..> InventoryController
+Catalog ..> InventoryController
+RequestController --> RequestService
+InventoryController --> InventoryService
+SessionController --> Employees
+RequestService -right-> Employees
+InventoryService -left-> Employees
+RequestService --> RequestRepository
+RequestService --> DashboardRepository
+RequestService --> Operations
+RequestService --> ActStore
+InventoryService --> InventoryRepository
+@enduml

@@ -255,6 +255,82 @@ test('Выдача из другого офиса списывает устро�
   await anna.action(id, 'confirm')
 })
 
+async function countRequest(user, scope, id, filter = 'all') {
+  const params = new URLSearchParams({ scope, filter, search: '№ ' + id })
+  return (await user.send('/requests?' + params)).total
+}
+
+test('Будущая заявка остаётся в очереди, бронь доступна, а выдача ещё нет', async () => {
+  const starts = new Date(Date.now() + 3600000)
+  const ends = new Date(starts.getTime() + 3600000)
+  const id = await approved(2, 1, { starts, ends })
+  const card = await spb.get(id)
+  assert.equal(card.expired, false)
+  assert.equal(card.in_period, false)
+  assert.equal(await countRequest(spb, 'desk', id, 'approved'), 1)
+  const assets = [card.choices[0].id]
+  await spb.action(id, 'book', { assets })
+  await spb.action(id, 'give', give(assets), 409)
+  assert.equal(await countRequest(spb, 'desk', id, 'reserved'), 1)
+  assert.equal(await countRequest(msk, 'desk', id), 0)
+  assert.equal((await anna.get(id)).issued_at, null)
+  await anna.action(id, 'cancel')
+})
+
+test('Срок закрывает рабочие очереди, но сотрудник может перенести заявку или отменить её', async () => {
+  const queue = async () => (await lead.send('/requests/dashboard')).queue
+  const before = await queue()
+  const term = { starts: slot.starts, ends: new Date(Date.now() + 5000) }
+  const rejected = await anna.submit(2, 1, term)
+  await lead.action(rejected, 'decision', { approved: false, comment: 'Есть свободный экран' })
+  const pending = await anna.submit(2, 1, term)
+  const ready = await approved(2, 1, term)
+  const waiting = await approved(2, 1, term)
+  await spb.action(waiting, 'wait', { reason: 'Поставка во вторник' })
+  const { version, choices } = await spb.get(ready)
+  const open = await queue()
+  for (const status of ['pending', 'approved', 'waiting']) {
+    assert.equal(open[status], before[status] + 1)
+  }
+  assert.equal(await countRequest(spb, 'desk', ready), 1)
+  assert.equal(await countRequest(msk, 'desk', waiting), 1)
+
+  await delay(term.ends.getTime() - Date.now() + 100)
+  const after = await queue()
+  assert.equal(await countRequest(anna, 'mine', rejected, 'rejected'), 1)
+  assert.equal(await countRequest(anna, 'mine', rejected, 'expired'), 0)
+  for (const [id, status] of [[pending, 'pending'], [ready, 'approved'], [waiting, 'waiting']]) {
+    assert.equal(after[status], before[status])
+    assert.equal(await countRequest(lead, 'team', id, status), 0)
+    assert.equal(await countRequest(lead, 'team', id, 'expired'), 1)
+    assert.equal(await countRequest(anna, 'mine', id, 'active'), 0)
+    assert.equal(await countRequest(anna, 'mine', id), 1)
+    assert.equal(await countRequest(spb, 'desk', id), 0)
+    assert.equal(await countRequest(msk, 'desk', id), 0)
+    const card = await anna.get(id)
+    assert.equal(card.expired, true)
+    assert.equal(card.status, status)
+  }
+
+  await lead.action(pending, 'decision', { approved: true }, 409)
+  await spb.send('/requests/' + ready, null, 410)
+  await spb.action(ready, 'wait', { reason: 'Поставка завтра' }, 409, version)
+  await spb.action(ready, 'book', { assets: [choices[0].id] }, 409, version)
+  await spb.action(ready, 'give', give([choices[0].id]), 409, version)
+  assert.equal((await anna.get(ready)).version, version)
+
+  await anna.action(ready, 'edit', { itemId: 2, quantity: 1, reason: 'Перенос встречи', ...slot })
+  const revised = await lead.get(ready)
+  assert.equal(revised.expired, false)
+  assert.equal(revised.revision, 2)
+  assert.equal(revised.status, 'pending')
+  assert.equal(await countRequest(spb, 'desk', ready), 0)
+  await approve(ready)
+  assert.equal(await countRequest(spb, 'desk', ready), 1)
+  for (const id of [pending, ready, waiting]) await anna.action(id, 'cancel')
+  assert.equal((await anna.get(waiting)).expired, false)
+})
+
 test('Конец срока освобождает неиспользованную бронь, но не выданный экземпляр', async () => {
   const ends = new Date(Date.now() + 5000)
   const term = { starts: slot.starts, ends }
@@ -265,15 +341,31 @@ test('Конец срока освобождает неиспользованн�
   await spb.action(issued, 'book', { assets: [b.id] })
   await spb.action(issued, 'give', give([b.id]))
 
-  await delay(ends.getTime() - Date.now() + 100)
+  // Срок может закончиться между подсчётом строк и чтением страницы.
+  const query = new URLSearchParams({ scope: 'desk', filter: 'reserved', search: '№ ' + missed })
+  assert.equal((await spb.send('/requests?' + query)).total, 1)
+  await delay(ends.getTime() - Date.now() - 100)
+  while (Date.now() < ends.getTime() + 100) {
+    const page = await spb.send('/requests?' + query)
+    assert.equal(page.total, page.rows.length)
+    assert.ok(page.rows.every((row) => row.reserved && !row.expired))
+  }
   assert.equal((await anna.get(missed)).bookings[0].state, 'expired')
+  assert.equal(await countRequest(spb, 'desk', missed), 0)
+  assert.equal(await countRequest(spb, 'desk', missed, 'reserved'), 0)
+  assert.equal(await countRequest(msk, 'desk', missed), 0)
+  assert.equal(await countRequest(lead, 'team', missed, 'overdue'), 0)
   assert.equal((await anna.get(issued)).on_loan, true)
+  assert.equal((await anna.get(issued)).expired, false)
+  assert.equal(await countRequest(lead, 'team', issued, 'overdue'), 1)
+  assert.equal(await countRequest(spb, 'issued', issued, 'overdue'), 1)
   const next = await approved(2, 1, slot)
   const choices = (await spb.get(next)).choices
   assert.ok(choices.some((item) => item.id === a.id))
   assert.ok(!choices.some((item) => item.id === b.id))
   await spb.action(next, 'book', { assets: [b.id] }, 409)
   await spb.action(issued, 'accept/' + b.id, { inventoryNo: b.inventory_no, working: true, complete: true })
+  assert.equal(await countRequest(lead, 'team', issued, 'overdue'), 0)
   await spb.action(next, 'book', { assets: [b.id] })
   await anna.action(next, 'cancel')
   await anna.action(missed, 'cancel')

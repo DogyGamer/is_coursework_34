@@ -143,12 +143,10 @@ function CardActions({
   edit: () => void
 }) {
   const own = c.employee_id === user.id
-  const ready = ['approved', 'waiting'].includes(c.status)
+  const ready = !c.expired && ['approved', 'waiting'].includes(c.status)
   const reserved = c.bookings.filter((b) => b.state === 'reserved')
-  const expired = c.ends && new Date(c.ends) <= new Date()
-  const future = c.starts && new Date(c.starts) > new Date()
   const blocked = reserved.some((b) => !b.working || b.busy)
-  const canGive = !c.starts || (!expired && !future && !blocked && reserved.length === c.quantity)
+  const canGive = c.in_period && (!c.starts || (!blocked && reserved.length === c.quantity))
   return (
     <>
       {own && !['issued', 'cancelled'].includes(c.status) && (
@@ -162,7 +160,7 @@ function CardActions({
           </Button>
         </div>
       )}
-      {user.id === c.manager_id && c.status === 'pending' && (
+      {user.id === c.manager_id && c.status === 'pending' && !c.expired && (
         <div className="toolbar">
           <Button onClick={() => act({ name: 'approve' })}>Согласовать</Button>
           <Button variant="outline" onClick={() => act({ name: 'reject' })}>
@@ -170,9 +168,9 @@ function CardActions({
           </Button>
         </div>
       )}
-      {ready && c.starts && (expired || !!reserved.length) && (
+      {ready && !!reserved.length && (
         <div className="section">
-          <h2>{expired ? 'Срок брони истёк' : 'Бронь · ' + reserved.length + ' из ' + c.quantity}</h2>
+          <h2>Бронь · {reserved.length} из {c.quantity}</h2>
           {reserved.map((b) => (
             <div key={b.asset_id} className="toolbar justify-between">
               <div>
@@ -195,7 +193,7 @@ function CardActions({
           ))}
         </div>
       )}
-      {user.keeper && ready && reserved.every((b) => user.officeId === b.office_id) && !expired && (
+      {user.keeper && ready && reserved.every((b) => user.officeId === b.office_id) && (
         <div className="toolbar">
           {c.starts && reserved.length < c.quantity && (
             <Button onClick={() => act({ name: 'book' })}>Забронировать</Button>
@@ -236,7 +234,7 @@ function CardActions({
                   </div>
                 ) : (
                   <p className="sub">
-                    {l.requested_at ? 'Запрошен возврат' : expired ? 'Срок возврата прошёл' : 'На руках'}
+                    {l.requested_at ? 'Запрошен возврат' : c.in_period ? 'На руках' : 'Срок возврата прошёл'}
                   </p>
                 )}
               </div>
@@ -302,7 +300,8 @@ export function RequestCard({
   const [copied, setCopied] = useState(false)
   const panel = useRef<HTMLDivElement>(null)
   const form = useRef<HTMLDivElement>(null)
-  const missing = error?.status === 404
+  const expired = error?.status === 410 || latest?.expired
+  const missing = error?.status === 404 || error?.status === 410
   const cancelled = latest?.status === 'cancelled' && snapshot && snapshot.status !== 'cancelled'
   const inventoryChanged =
     action &&
@@ -311,7 +310,8 @@ export function RequestCard({
     latest &&
     reservationChanged(snapshot, latest)
   let warning = ''
-  if (missing) warning = 'Карточка удалена из очереди'
+  if (expired && (missing || (action && action.name !== 'cancel'))) warning = 'Срок заявки истёк'
+  else if (missing) warning = 'Карточка удалена из очереди'
   else if (cancelled) warning = 'Заявка отменена'
   else if (inventoryChanged) warning = 'Наличие изменилось'
   else if (action && snapshot && latest && snapshot.version !== latest.version) warning = 'Заявка изменилась'
@@ -393,7 +393,7 @@ export function RequestCard({
                 <h2 className="text-xl break-words min-w-0">
                   {card.model} <span className="text-muted-foreground">× {card.quantity}</span>
                 </h2>
-                <StatusTag status={card.status} />
+                <StatusTag status={expired ? 'expired' : card.status} />
               </div>
               <Details card={card} />
               {action ? (

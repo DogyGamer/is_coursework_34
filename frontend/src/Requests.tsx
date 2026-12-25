@@ -37,7 +37,7 @@ function Mark({ row }: { row: Row }) {
   if (row.reserved) return <span className="sub">Есть бронь</span>
   if (row.status !== 'issued') return null
   if (!row.received_at) return <span className="sub">Без ответа</span>
-  if (row.on_loan) return <span className="sub">На руках</span>
+  if (row.on_loan) return <span className="sub">{row.in_period ? 'На руках' : 'Срок возврата прошёл'}</span>
   return <span className="sub">{row.kind === 'device' ? 'Получено' : 'Возвращено'}</span>
 }
 
@@ -127,7 +127,7 @@ export function Requests({
                     r.source
                   ) : (
                     <div className="flex flex-col items-start gap-1">
-                      <StatusTag status={r.status} />
+                      <StatusTag status={r.expired ? 'expired' : r.status} />
                       {(r.problem_reported || r.returning || r.reserved) && <Mark row={r} />}
                     </div>
                   )}

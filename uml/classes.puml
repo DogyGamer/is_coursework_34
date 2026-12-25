@@ -86,6 +86,7 @@ package "Хранение" {
     + version(id)
     + history(id)
     + choices(id, office)
+    + millisUntilNextChange()
   }
   class DashboardRepository {
     + overview(manager, days)
@@ -123,6 +124,7 @@ SessionController --> Employees
 RequestService -right-> Employees
 InventoryService -left-> Employees
 RequestService --> RequestRepository
+Changes --> RequestRepository
 RequestService --> DashboardRepository
 RequestService --> Operations
 RequestService --> ActStore

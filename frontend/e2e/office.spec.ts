@@ -332,6 +332,52 @@ test('Склад сообщает о повторном номере и сохр
   await page.close()
 })
 
+test('Когда срок истёк, очередь обновляется сама, а черновик остаётся на экране', async ({ browser }) => {
+  const anna = await login(browser, 'anna')
+  const lead = await login(browser, 'lead')
+  const keeper = await login(browser, 'spb')
+  const counter = lead.getByRole('button', { name: /^К выдаче/ })
+  const before = Number((await counter.innerText()).match(/\d+/)?.[0])
+  await click(lead, 'Согласование')
+  await click(keeper, 'К выдаче')
+
+  // Поля формы имеют точность до минуты. Задаём серверу короткий срок для теста.
+  await anna.route(
+    '**/api/requests',
+    async (route) => {
+      const data = route.request().postDataJSON()
+      data.ends = new Date(Date.now() + 9000).toISOString()
+      await route.continue({ postData: JSON.stringify(data) })
+    },
+    { times: 1 },
+  )
+  const id = await create(anna, 'Dell P2422H', 'Монитор на встречу', true)
+  await click(lead, 'Заявка №' + id)
+  await click(lead, 'Согласовать')
+  await click(lead, 'Согласовать')
+  await expect(lead.getByRole('dialog')).toContainText('Согласована')
+  await close(lead)
+  await click(lead, 'Аналитика')
+  await expect(counter).toContainText(String(before + 1))
+  await click(keeper, 'Заявка №' + id)
+  await click(keeper, 'Ожидание наличия')
+  const draft = 'Монитор привезут из Москвы'
+  await keeper.locator('#note').fill(draft)
+
+  await expect(keeper.getByRole('alert')).toContainText('Срок заявки истёк', { timeout: 12500 })
+  await expect(keeper.locator('#note')).toHaveValue(draft)
+  await expect(button(keeper, 'Сохранить')).toBeDisabled()
+  await expect(button(keeper, 'Скопировать')).toBeVisible()
+  await expect(counter).toContainText(String(before))
+  await expect(anna.getByRole('dialog')).toContainText('Срок истёк')
+  await close(keeper)
+  await expect(button(keeper, 'Заявка №' + id)).toHaveCount(0)
+
+  await click(anna, 'Отменить заявку')
+  await click(anna, 'Отменить заявку')
+  await Promise.all([anna.close(), lead.close(), keeper.close()])
+})
+
 test('Руководитель видит динамику своей команды и переходит к новой заявке со счётчика', async ({
   browser,
 }) => {

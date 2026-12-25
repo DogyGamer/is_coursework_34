@@ -18,15 +18,15 @@ public class DashboardRepository {
     // могут выдать технику по заявке с прошлой недели.
     private static final String TEAM = """
         WITH team AS (
-            SELECT r.employee_id, r.item_id, r.quantity, r.status, r.id, r.period,
+            SELECT r.employee_id, r.item_id, r.quantity, r.status, r.expired, r.id, r.period,
                    (r.created_at AT TIME ZONE 'Europe/Moscow')::date AS submitted,
                    (i.issued_at AT TIME ZONE 'Europe/Moscow')::date AS issued,
                    extract(epoch FROM i.issued_at - r.created_at) / 3600 AS hours
-            FROM cp_employee e JOIN cp_request r ON r.employee_id=e.id
+            FROM %s r JOIN cp_employee e ON r.employee_id=e.id
             LEFT JOIN cp_issue i ON i.request_id=r.id
             WHERE e.manager_id=:manager
         )
-        """;
+        """.formatted(RequestRepository.REQUESTS);
 
     public Map<String, Object> overview(int manager, int days) {
         LocalDate today = LocalDate.now(ZoneId.of("Europe/Moscow"));
@@ -40,7 +40,7 @@ public class DashboardRepository {
                    count(*) FILTER (WHERE upper(period)<=now() AND EXISTS (
                        SELECT FROM cp_loan WHERE request_id=t.id AND returned_at IS NULL
                    )) AS overdue
-            FROM team t
+            FROM team t WHERE NOT t.expired
             """, params);
 
         var activity = db.queryForList(TEAM + """

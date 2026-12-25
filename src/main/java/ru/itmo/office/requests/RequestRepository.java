@@ -17,30 +17,63 @@ public class RequestRepository {
         this.db = db;
     }
 
+    // Срок может закончиться без записи в БД. Статус и история при этом сохраняются.
+    private static final String REQUESTS_AT = """
+        (SELECT q.*, q.period IS NULL OR q.period @> %1$s AS in_period,
+                q.status IN ('pending','approved','waiting') AND q.period IS NOT NULL
+                    AND upper(q.period) <= %1$s AS expired
+         FROM cp_request q)
+        """;
+
+    // Подсчёт строк и чтение страницы используют один момент времени.
+    static final String REQUESTS = REQUESTS_AT.formatted("now()");
     private static final String FROM = """
-        FROM cp_request r JOIN cp_employee e ON e.id = r.employee_id
+        FROM %s r
+        JOIN cp_employee e ON e.id = r.employee_id
         JOIN cp_item m ON m.id = r.item_id JOIN cp_office o ON o.id = e.office_id
         LEFT JOIN cp_issue i ON i.request_id = r.id
         LEFT JOIN cp_office src ON src.id = i.office_id
         LEFT JOIN cp_receipt c ON c.request_id = r.id
         """;
 
+    // Представление пересчитывает срок на каждом SELECT. Берём обе стадии
+    // незакрытой брони и проверяем срок по тому же времени, что и у заявки.
+    private static final String RESERVED = """
+        NOT r.expired AND EXISTS (
+            SELECT FROM cp_booking_state b
+            WHERE b.request_id=r.id AND b.state IN ('reserved','expired'))
+        """;
+
     private static final String FIELDS = """
         SELECT r.id, r.employee_id, e.full_name AS employee, o.name AS office, r.item_id,
                m.model, m.kind, r.quantity, r.reason, r.revision, r.status, r.wait_reason,
+               r.expired, r.in_period,
                r.created_at, lower(r.period) AS starts, upper(r.period) AS ends,
                i.issued_at, src.name AS source, c.received_at, c.problem IS NOT NULL AS problem_reported,
                EXISTS (SELECT FROM cp_loan l WHERE l.request_id=r.id AND l.returned_at IS NULL
                        AND l.requested_at IS NOT NULL) AS returning,
                EXISTS (SELECT FROM cp_loan l WHERE l.request_id=r.id AND l.returned_at IS NULL) AS on_loan,
-               EXISTS (SELECT FROM cp_booking_state b WHERE b.request_id=r.id AND state='reserved') AS reserved
-        """;
+               (%s) AS reserved
+        """.formatted(RESERVED);
 
-    private static final String DESK = """
+    private static final String VISIBLE_TO_KEEPER = """
         r.status IN ('approved','waiting') AND NOT EXISTS (
             SELECT FROM cp_booking_state b JOIN cp_asset a ON a.id=b.asset_id
-            WHERE b.request_id=r.id AND b.state='reserved' AND a.office_id<>?)
+            WHERE b.request_id=r.id AND b.state IN ('reserved','expired') AND a.office_id<>?)
         """;
+
+    // Начало и конец срока меняют доступность без UPDATE и события о сохранении.
+    public Long millisUntilNextChange() {
+        return db.queryForObject("""
+            SELECT ceil(extract(epoch FROM min(
+                CASE WHEN lower(period) > statement_timestamp() THEN lower(period)
+                     ELSE upper(period) END
+            ) - statement_timestamp()) * 1000)
+            FROM cp_request
+            WHERE period IS NOT NULL AND upper(period) > statement_timestamp()
+              AND status IN ('pending','approved','waiting','issued')
+            """, Long.class);
+    }
 
     public Map<String, Object> page(Employee user, String scope, String filter, String search, int page) {
         var args = new ArrayList<Object>();
@@ -53,7 +86,7 @@ public class RequestRepository {
             }
             case "desk" -> {
                 Problem.require(user.keeper());
-                yield DESK;
+                yield VISIBLE_TO_KEEPER + " AND NOT r.expired";
             }
             case "issued" -> {
                 Problem.require(user.keeper());
@@ -64,16 +97,17 @@ public class RequestRepository {
         args.add(scope.equals("desk") || scope.equals("issued") ? user.officeId() : user.id());
         condition += switch (filter) {
             case "all" -> "";
-            case "active" -> " AND r.status IN ('pending','approved','waiting')";
+            case "active" -> " AND r.status IN ('pending','approved','waiting') AND NOT r.expired";
+            case "expired" -> " AND r.expired";
             case "problem" -> " AND c.problem IS NOT NULL";
             case "unconfirmed" -> " AND i.request_id IS NOT NULL AND c.received_at IS NULL";
             case "returning" -> " AND EXISTS (SELECT FROM cp_loan WHERE request_id=r.id AND requested_at IS NOT NULL AND returned_at IS NULL)";
             case "out" -> " AND EXISTS (SELECT FROM cp_loan WHERE request_id=r.id AND returned_at IS NULL)";
             case "overdue" -> " AND upper(r.period)<=now() AND EXISTS (SELECT FROM cp_loan WHERE request_id=r.id AND returned_at IS NULL)";
-            case "reserved" -> " AND EXISTS (SELECT FROM cp_booking_state WHERE request_id=r.id AND state='reserved')";
+            case "reserved" -> " AND " + RESERVED;
             case "pending", "approved", "waiting", "issued", "rejected", "cancelled" -> {
                 args.add(filter);
-                yield " AND r.status=?";
+                yield " AND r.status=? AND NOT r.expired";
             }
             default -> throw Problem.invalid("filter", "Неизвестный фильтр");
         };
@@ -89,7 +123,7 @@ public class RequestRepository {
             args.add(term.replaceFirst("^№", "").strip());
             args.addAll(List.of(UPPER_RU, LOWER_RU, term, UPPER_RU, LOWER_RU, term));
         }
-        String base = FROM + " WHERE " + condition;
+        String base = FROM.formatted(REQUESTS) + " WHERE " + condition;
         int total = db.queryForObject("SELECT count(*) " + base, Integer.class, args.toArray());
         int current = Math.max(0, Math.min(page, (total - 1) / 20));
         args.add(current * 20);
@@ -99,15 +133,17 @@ public class RequestRepository {
     }
 
     public Map<String, Object> card(int id, Employee user) {
+        // Заявка могла истечь, пока транзакция ждала FOR UPDATE.
+        String current = REQUESTS_AT.formatted("statement_timestamp()");
         var rows = db.queryForList(FIELDS + """
             , e.manager_id, manager.full_name AS manager, keeper.full_name AS keeper,
               i.office_id AS source_id, c.problem, c.ticket, i.act_path
-            """ + FROM + """
+            """ + FROM.formatted(current) + """
             LEFT JOIN cp_employee manager ON manager.id = e.manager_id
             LEFT JOIN cp_employee keeper ON keeper.id = i.keeper_id
             WHERE r.id=? AND (r.employee_id=? OR e.manager_id=? OR
                 (? AND (i.office_id=? OR (
-            """ + DESK + "))))", id, user.id(), user.id(), user.keeper(), user.officeId(), user.officeId());
+            """ + VISIBLE_TO_KEEPER + "))))", id, user.id(), user.id(), user.keeper(), user.officeId(), user.officeId());
         if (rows.isEmpty()) {
             throw new Problem(404, "Карточка недоступна");
         }

@@ -61,13 +61,19 @@ public class RequestService {
     public Map<String, Object> detail(int id) {
         Employee user = employees.current();
         var card = requests.card(id, user);
+        boolean expired = Boolean.TRUE.equals(card.get("expired"));
+        boolean owner = card.get("employee_id").equals(user.id());
+        boolean manager = Objects.equals(card.get("manager_id"), user.id());
+        if (expired && !owner && !manager) {
+            throw new Problem(410, "Срок заявки истёк");
+        }
         String path = (String) card.remove("act_path");
         card.put("act", canReadAct(card, user) && acts.exists(path));
         card.put("version", requests.version(id));
         card.put("history", requests.history(id));
         card.put("bookings", requests.bookings(id));
         card.put("loans", requests.loans(id));
-        if (user.keeper() && "equipment".equals(card.get("kind")) && readyForIssue(card)) {
+        if (user.keeper() && !expired && "equipment".equals(card.get("kind")) && readyForIssue(card)) {
             card.put("choices", requests.choices(id, user.officeId()));
         }
         return card;
@@ -90,6 +96,12 @@ public class RequestService {
     private boolean readyForIssue(Map<String, Object> card) {
         Object status = card.get("status");
         return "approved".equals(status) || "waiting".equals(status);
+    }
+
+    private void checkDeadline(Map<String, Object> card) {
+        if (Boolean.TRUE.equals(card.get("expired"))) {
+            throw new Problem(409, "Срок заявки истёк");
+        }
     }
 
     // revision растёт при правке текста заявки. version учитывает ещё бронь, выдачу и возврат.
@@ -115,6 +127,7 @@ public class RequestService {
         Employee user = employees.actor();
         Problem.require(user.keeper());
         var card = lock(id, version, user);
+        checkDeadline(card);
         if (!readyForIssue(card)) {
             throw Problem.changed();
         }
@@ -149,6 +162,7 @@ public class RequestService {
         Employee user = employees.actor();
         var card = lock(id, version, user);
         Problem.require(Objects.equals(card.get("manager_id"), user.id()));
+        checkDeadline(card);
         if (!form.approved() && (form.comment() == null || form.comment().isBlank())) {
             throw Problem.invalid("comment", "Укажите причину отказа");
         }
@@ -188,6 +202,9 @@ public class RequestService {
 
     public void give(int id, long version, List<Integer> assets, MultipartFile act) throws IOException {
         var card = requestForIssue(id, version);
+        if (!Boolean.TRUE.equals(card.get("in_period"))) {
+            throw new Problem(409, "Срок выдачи ещё не наступил");
+        }
         checkAssets(assets);
         String path = null;
         if ("equipment".equals(card.get("kind"))) {

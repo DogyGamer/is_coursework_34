@@ -33,6 +33,7 @@ export const statuses = {
   issued: 'Выдана',
   rejected: 'Отклонена',
   cancelled: 'Отменена',
+  expired: 'Срок истёк',
 }
 export const kinds = { device: 'Устройство', equipment: 'Оборудование' }
 export function date(value: string | null, full = false) {
@@ -53,7 +54,7 @@ export function period(row: Row) {
   if (row.starts) return date(row.starts, true) + ' – ' + date(row.ends, true)
   return row.kind === 'equipment' ? 'Бессрочно' : 'Без возврата'
 }
-export function StatusTag({ status }: { status: Status }) {
+export function StatusTag({ status }: { status: Status | 'expired' }) {
   const Icon = {
     pending: Clock,
     approved: CircleCheck,
@@ -61,6 +62,7 @@ export function StatusTag({ status }: { status: Status }) {
     issued: Box,
     rejected: CircleX,
     cancelled: Undo2,
+    expired: Clock,
   }[status]
   return (
     <Badge

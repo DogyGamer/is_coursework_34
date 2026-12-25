@@ -36,6 +36,8 @@ export type Row = {
   reason: string
   revision: number
   status: Status
+  expired: boolean
+  in_period: boolean
   wait_reason: string | null
   created_at: string
   starts: string | null

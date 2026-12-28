@@ -6,6 +6,8 @@ frontend/playwright-report/
 data/
 logs/
 application.properties
+office.jar
+office.jar.original
 *.iml
 *.jtl
 *.log

@@ -6,6 +6,8 @@ import { Label } from '@/components/ui/label'
 import { useData } from './api'
 import {
   checkPeriod,
+  defaultPeriod,
+  normalizeText,
   Choice,
   Dates,
   date,
@@ -23,6 +25,30 @@ export function models(rows: Stock[]) {
   return [...new Map(rows.map((row) => [row.id, row])).values()]
 }
 
+function Availability({ rows, detailed }: { rows: Stock[]; detailed: boolean }) {
+  const total = rows.reduce((sum, row) => sum + row.available, 0)
+  const max = Math.max(...rows.map((row) => row.available))
+  return (
+    <div className="grow space-y-2">
+      {detailed ? (
+        rows.map((row) => (
+          <div key={row.office_id} className="flex justify-between gap-2">
+            <span className="text-muted-foreground wrap-anywhere">{row.office}</span>
+            <span className="shrink-0">{row.available ? row.available + ' шт.' : 'Нет'}</span>
+          </div>
+        ))
+      ) : (
+        <>
+          <p className={total ? 'font-medium' : 'text-muted-foreground'}>
+            {total ? 'В наличии · ' + total + ' шт.' : 'Нет в наличии'}
+          </p>
+          {max < total && <p className="sub">За одну выдачу до {max} шт.</p>}
+        </>
+      )}
+    </div>
+  )
+}
+
 function PeriodPicker({
   dates,
   save,
@@ -32,12 +58,13 @@ function PeriodPicker({
   save: (d: Period) => void
   close: () => void
 }) {
-  const [values, setValues] = useState(dates || { starts: '', ends: '' })
-  const { run, error } = useAction()
+  const [values, setValues] = useState(() => dates ?? defaultPeriod())
+  const { run, error, clearError } = useAction()
   return (
     <Modal title="Наличие на период" close={close}>
       <form
         className="stack"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
           run(async () => {
@@ -46,7 +73,14 @@ function PeriodPicker({
           })
         }}
       >
-        <Dates dates={values} change={setValues} error={error} />
+        <Dates
+          dates={values}
+          error={error}
+          change={(period) => {
+            clearError()
+            setValues(period)
+          }}
+        />
         <div className="actions">
           <Button>Проверить</Button>
         </div>
@@ -59,16 +93,15 @@ export function Catalog({
   stock,
   revision,
   create,
-  canRequest,
 }: {
   stock: Stock[]
   revision: number
   create: (d: Draft) => void
-  canRequest: boolean
 }) {
   const [search, setSearch] = useState('')
   const [kind, setKind] = useState('all')
   const [office, setOffice] = useState('all')
+  const [detailed, setDetailed] = useState(false)
   const [onlyAvailable, setOnly] = useState(false)
   const [dates, setDates] = useState<Period>()
   const [picking, setPicking] = useState(false)
@@ -80,11 +113,12 @@ export function Catalog({
     : null
   const { data, error } = useData<Stock[]>(query ? '/catalog?' + query : null, revision)
   const source = dates ? (data ?? []) : stock
+  const term = normalizeText(search).toLowerCase()
   const rows = source.filter(
     (s) =>
-      (office === 'all' || s.office_id === Number(office)) &&
+      (!detailed || (s.registered && (office === 'all' || s.office_id === Number(office)))) &&
       (kind === 'all' || kind === s.kind) &&
-      s.model.toLowerCase().includes(search.toLowerCase()) &&
+      s.model.toLowerCase().includes(term) &&
       (!onlyAvailable || s.available > 0),
   )
   const offices = Object.fromEntries(stock.map((s) => [s.office_id, s.office]))
@@ -92,7 +126,6 @@ export function Catalog({
     <div className="stack">
       <div className="toolbar">
         <SearchBox value={search} change={setSearch} placeholder="Поиск по модели" />
-        <Choice label="Офис" value={office} options={{ all: 'Все офисы', ...offices }} onChange={setOffice} />
         {!dates && (
           <Choice label="Тип" value={kind} options={{ all: 'Все типы', ...kinds }} onChange={setKind} />
         )}
@@ -103,6 +136,12 @@ export function Catalog({
         <Label className="px-2 py-2">
           <Checkbox checked={onlyAvailable} onCheckedChange={(v) => setOnly(v === true)} />В наличии
         </Label>
+        <Label className="px-2 py-2">
+          <Checkbox checked={detailed} onCheckedChange={(v) => setDetailed(v === true)} />По офисам
+        </Label>
+        {detailed && (
+          <Choice label="Офис" value={office} options={{ all: 'Все офисы', ...offices }} onChange={setOffice} />
+        )}
       </div>
       {dates && (
         <div className="toolbar text-muted-foreground">
@@ -113,37 +152,24 @@ export function Catalog({
         </div>
       )}
       {dates && <Message error={error} />}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {models(rows).map((item) => (
           <article key={item.id} className="box bg-card/60 p-5 flex flex-col gap-5">
             <div className="flex items-center gap-3">
               <ModelIcon model={item.model} />
               <div className="min-w-0">
-                <h2 className="break-words">{item.model}</h2>
+                <h2 className="wrap-anywhere">{item.model}</h2>
                 <p className="sub">{kinds[item.kind]}</p>
               </div>
             </div>
-            <div className="grow space-y-3">
-              {rows
-                .filter((s) => s.id === item.id)
-                .map((s) => (
-                  <div key={s.office_id} className="flex justify-between gap-2">
-                    <span className="text-muted-foreground">{s.office}</span>
-                    <span className={s.available ? 'font-medium' : 'text-muted-foreground'}>
-                      {s.available ? s.available + ' шт.' : 'Нет'}
-                    </span>
-                  </div>
-                ))}
-            </div>
-            {canRequest && (
-              <Button
-                variant="outline"
-                className="justify-between"
-                onClick={() => create({ itemId: item.id, dates })}
-              >
-                Запросить <ArrowUpRight />
-              </Button>
-            )}
+            <Availability rows={rows.filter((s) => s.id === item.id)} detailed={detailed} />
+            <Button
+              variant="outline"
+              className="justify-between"
+              onClick={() => create({ itemId: item.id, dates })}
+            >
+              Запросить <ArrowUpRight />
+            </Button>
           </article>
         ))}
       </div>

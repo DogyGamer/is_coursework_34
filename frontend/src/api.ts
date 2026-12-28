@@ -14,7 +14,12 @@ function errorMessage(path: string, status: number) {
   if (path === '/login' && status === 401) return 'Проверьте логин и пароль'
   if (status === 503) return 'Нет связи с базой данных. Повторите попытку позже.'
   if (status === 413) return 'Размер акта не должен превышать 10 МБ'
-  if (status === 401 || status === 403) return 'Сеанс завершён или нет доступа'
+  if (status === 401) return 'Сеанс завершён. Войдите заново.'
+  if (status === 403) return 'Нет доступа к этому действию'
+  if (status === 404) return 'Запись не найдена'
+  if (status === 409) return 'Данные изменились. Откройте карточку заново.'
+  if (status === 400) return 'Проверьте заполненные поля'
+  if (status >= 500) return 'Сервер не смог выполнить запрос. Проверьте результат перед повтором.'
   return 'Не удалось выполнить запрос'
 }
 
@@ -45,20 +50,27 @@ export async function api<T = void>(path: string, data?: unknown, signal?: Abort
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     const text = await response.text()
-    const result = text && response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : null
+    const json = response.headers.get('content-type')?.includes('json')
+    const result = json && text ? JSON.parse(text) : null
     if (!response.ok) {
       if (response.status === 401 && path !== '/login' && path !== '/me') {
         window.dispatchEvent(new Event('expired'))
       }
-      throw new Failure(
-        result?.message || errorMessage(path, response.status),
-        response.status,
-        result?.field,
-      )
+      if (typeof result?.field === 'string' && typeof result.message === 'string' && result.message) {
+        throw new Failure(result.message, response.status, result.field)
+      }
+      throw new Failure(errorMessage(path, response.status), response.status)
+    }
+    // Чтение возвращает JSON, а успешное сохранение может прийти без тела.
+    if ((!body || text) && (!result || typeof result !== 'object')) {
+      throw new Failure(body
+        ? 'Сервер не подтвердил сохранение. Проверьте данные перед повтором.'
+        : 'Не удалось прочитать данные. Обновите страницу.')
     }
     return result as T
   } catch (error) {
     if (error instanceof Failure || signal?.aborted) throw error
+    if (!body && error instanceof SyntaxError) throw new Failure('Не удалось прочитать данные. Обновите страницу.')
     throw new Failure(
       body ? 'Не удалось подтвердить результат. Проверьте данные перед повтором.' : 'Нет ответа от сервера',
     )
@@ -117,9 +129,11 @@ export function useChanges(active: boolean) {
     }
     listen()
     window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
     return () => {
       controller.abort()
       window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
     }
   }, [active])
   return { revision, online, refresh }

@@ -2,11 +2,22 @@ import { useEffect, useState } from 'react'
 import { ChevronRight, MessageSquareWarning, RotateCcw } from 'lucide-react'
 import { useData } from './api'
 import type { Row, Scope } from './types'
-import { Choice, date, Empty, Message, ModelIcon, Pager, SearchBox, StatusTag, statuses } from './shared'
+import {
+  Choice,
+  date,
+  Empty,
+  Message,
+  ModelIcon,
+  Pager,
+  Person,
+  SearchBox,
+  StatusTag,
+  statuses,
+} from './shared'
 
 const issued = {
   all: 'Все выдачи',
-  unconfirmed: 'Без ответа',
+  unconfirmed: 'Ждём ответа',
   problem: 'С проблемой',
   out: 'На руках',
   returning: 'К возврату',
@@ -16,18 +27,41 @@ const filters = {
   mine: { all: 'Все статусы', active: 'Открытые', ...statuses },
   loans: issued,
   team: { all: 'Вся команда', ...statuses, overdue: 'Просрочен возврат' },
-  desk: { all: 'Все заявки', approved: 'Согласованы', waiting: 'Ожидают наличия', reserved: 'С бронью' },
+  company: { all: 'Все статусы', ...statuses, overdue: 'Просрочен возврат' },
+  desk: {
+    all: 'Все заявки',
+    local: 'Сотрудники своего офиса',
+    remote: 'Сотрудники других офисов',
+    approved: 'Согласованы',
+    waiting: 'Ожидают наличия',
+    reserved: 'С бронью',
+  },
   issued,
+  admin: {
+    ...issued,
+    all: 'Все статусы',
+    active: 'Открытые',
+    blocked: 'Заблокирован получатель',
+    reserved: 'С бронью',
+    lost: 'С утратой',
+    corrected: 'С исправлениями',
+    ...statuses,
+  },
 }
 
 function Mark({ row }: { row: Row }) {
-  if (row.returning)
+  if (row.voided) return <span className="sub">Выдача аннулирована</span>
+  if (row.lost && !row.on_loan) return <span className="sub">Закрыто с утратой</span>
+  if (row.received_at && row.returning)
     return (
       <span className="toolbar text-xs">
         <RotateCcw size={14} />К возврату
       </span>
     )
-  if (row.problem_reported)
+  if (row.status === 'issued' && row.kind === 'equipment' && !row.on_loan) {
+    return <span className="sub">Возвращено{row.problem_reported ? (row.resolved ? ' · проблема решена' : ' · есть проблема') : ''}</span>
+  }
+  if (row.problem_reported && !row.resolved)
     return (
       <span className="toolbar text-xs">
         <MessageSquareWarning size={14} />
@@ -36,7 +70,7 @@ function Mark({ row }: { row: Row }) {
     )
   if (row.reserved) return <span className="sub">Есть бронь</span>
   if (row.status !== 'issued') return null
-  if (!row.received_at) return <span className="sub">Без ответа</span>
+  if (!row.received_at) return <span className="sub">Ждём ответа</span>
   if (row.on_loan) return <span className="sub">{row.in_period ? 'На руках' : 'Срок возврата прошёл'}</span>
   return <span className="sub">{row.kind === 'device' ? 'Получено' : 'Возвращено'}</span>
 }
@@ -76,7 +110,7 @@ export function Requests({
         <SearchBox
           value={search}
           change={setSearch}
-          placeholder={mine ? 'Номер, модель или инв. номер' : 'Номер, модель или сотрудник'}
+          placeholder={mine ? 'Номер, модель или инв. номер' : '№, модель, ФИО или инв. номер'}
         />
         <Choice
           label="Статус"
@@ -112,14 +146,20 @@ export function Requests({
                     <ModelIcon model={r.model} />
                     <span className="min-w-26 max-w-60 break-words">
                       <span className="block font-medium">{r.model}</span>
-                      <span className="sub">{r.quantity} шт.</span>
+                      <span className="sub">
+                        {r.quantity} шт.
+                        {r.retired && ['pending', 'approved', 'waiting'].includes(r.status)
+                          ? ' · Все экземпляры в архиве'
+                          : ''}
+                      </span>
                     </span>
                   </button>
                 </td>
                 {!mine && (
                   <td className="min-w-36">
-                    {r.employee}
-                    <div className="sub">{r.office}</div>
+                    <Person name={r.employee} login={r.employee_login} />
+                    <div className="sub wrap-anywhere">{r.office}</div>
+                    {r.blocked && <div className="sub">Доступ заблокирован</div>}
                   </td>
                 )}
                 <td>
@@ -127,8 +167,8 @@ export function Requests({
                     r.source
                   ) : (
                     <div className="flex flex-col items-start gap-1">
-                      <StatusTag status={r.expired ? 'expired' : r.status} />
-                      {(r.problem_reported || r.returning || r.reserved) && <Mark row={r} />}
+                      <StatusTag status={r.voided ? 'voided' : r.expired ? 'expired' : r.status} />
+                      {!r.voided && <Mark row={r} />}
                     </div>
                   )}
                 </td>

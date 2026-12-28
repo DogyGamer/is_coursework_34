@@ -5,10 +5,10 @@ skinparam monochrome true
 skinparam classAttributeIconSize 0
 skinparam packageStyle folder
 skinparam defaultFontName Arial
-skinparam defaultFontSize 15
-skinparam classFontSize 17
+skinparam defaultFontSize 17
+skinparam classFontSize 18
 skinparam dpi 160
-skinparam nodesep 25
+skinparam nodesep 15
 skinparam ranksep 40
 hide empty members
 hide circle
@@ -18,7 +18,7 @@ package "Представление · React и shadcn/ui" {
   class Workspace <<компонент>> {
     user : User
     page : Page
-    + navigate(page)
+    + navigate(page, filter, office)
   }
   class RequestCard <<компонент>> {
     snapshot : Card
@@ -27,29 +27,54 @@ package "Представление · React и shadcn/ui" {
   class Dashboard <<компонент>>
   class Inventory <<компонент>>
   class Catalog <<компонент>>
+  class Accounts <<компонент>>
+  class Offices <<компонент>>
+  class Journal <<компонент>>
+  class People <<компонент>>
   Workspace --> RequestCard
   Workspace --> Dashboard
   Workspace --> Inventory
   Workspace --> Catalog
+  Workspace --> Accounts
+  Workspace --> Offices
+  Workspace --> Journal
+  Workspace --> People
 }
 
 package "Spring MVC" {
   class RequestController {
     + dashboard(days)
-    + page()
+    + page(scope, filter, search, page)
     + card(id)
     + submit(form)
-    + give(id, version, assets, act)
-    + accept(id, version, asset, form)
+    + give(id, v, assets, act)
+    + accept(id, v, asset, form)
+    + correct(id, v, form)
+    + revise(id, v, form)
   }
   class InventoryController {
     + catalog(starts, ends)
-    + assets()
-    + stock(item, form)
+    + assets(office, archived)
+    + addStock(form, office)
+    + add(form, office)
+    + archive(id, form, office)
+    + label(item, form)
+  }
+  class OfficeController {
+    + offices()
+    + create(form)
+    + edit(id, v, form)
+  }
+  class AccountController {
+    + accounts()
+    + admin(id, v, form)
+    + create(form)
+    + contact(login)
+    + history(category, search, page)
   }
   class SessionController {
     + csrf(token, principal)
-    + me()
+    + me() : Employee
   }
   class Changes {
     - version : String
@@ -62,17 +87,35 @@ package "Сервисы" {
   class RequestService {
     + dashboard(days)
     + detail(id)
-    + decide(id, version, form)
-    + book(id, version, form)
-    + give(id, version, assets, act)
-    + accept(id, version, asset, form)
-    - lock(id, version, user)
+    + decide(id, v, form)
+    + book(id, v, form)
+    + give(id, v, assets, act)
+    + accept(id, v, asset, form)
+    + correct(id, v, form)
+    + revise(id, v, form)
+    - lock(id, v, user)
   }
   class InventoryService {
     + catalog(starts, ends)
-    + add(item, number)
-    + change(id, working)
-    - office()
+    + add(office, form)
+    + addStock(office, form)
+    + change(office, id, form)
+    + archive(office, id, form)
+    + restore(office, id, v, working)
+    + label(item, form)
+  }
+  class OfficeService {
+    + directory()
+    + create(form)
+    + edit(id, v, form)
+  }
+  class AccountService {
+    + create(form)
+    + edit(id, v, profile)
+    + transfer(form)
+    + access(id, v, enabled)
+    + admin(id, v, enabled)
+    + password(id, v, password)
   }
   class Employees {
     + current() : Employee
@@ -86,29 +129,51 @@ package "Хранение" {
     + version(id)
     + history(id)
     + choices(id, office)
-    + millisUntilNextChange()
+    + lock(id)
   }
   class DashboardRepository {
     + overview(manager, days)
   }
   class Operations {
     + submit(form)
-    + edit(id, revision, form)
+    + edit(id, rev, form)
     + cancel(id)
     + book(id, asset, replace)
     + give(id, act, assets)
-    + accept(id, form)
+    + accept(id, number, form)
+    + correct(id, form)
+    + revise(id, rev, form)
   }
   class ActStore {
     - directory : Path
     + save(act) : String
     + open(path)
   }
+  class OfficeRepository {
+    + offices()
+    + contacts()
+    + create(name, manager)
+  }
+  class JournalRepository {
+    + page(category, search, page)
+  }
+  class AccountRepository {
+    + employees()
+    + contact(login, viewer)
+    + setPassword(id, hash)
+    + setEnabled(id, enabled)
+    + setAdmin(id, admin)
+    + refreshStaff()
+    + log(id, actor, action)
+  }
   class InventoryRepository {
     + catalog()
     + onDates(starts, ends)
-    + assets(office)
-    + stock(office, item, previous, quantity)
+    + assets(office, archived, viewer)
+    + addStock(office, item, quantity)
+    + archive(office, asset, form)
+    + label(item, form)
+    + history(office, item, asset)
   }
 }
 
@@ -118,6 +183,22 @@ Workspace ..> Changes : long polling
 Workspace ..> SessionController
 Inventory ..> InventoryController
 Catalog ..> InventoryController
+Accounts ..> AccountController
+Offices ..> OfficeController
+Journal ..> AccountController
+People ..> AccountController
+AccountController --> JournalRepository
+OfficeController --> OfficeService
+OfficeService --> OfficeRepository
+OfficeService --> AccountRepository
+OfficeService -right-> AccountService
+AccountService --> OfficeRepository
+AccountRepository -[hidden]down- OfficeRepository
+RequestRepository -[hidden]down- DashboardRepository
+Operations -[hidden]down- ActStore
+AccountService -right-> Employees
+AccountController --> AccountService
+AccountService --> AccountRepository
 RequestController --> RequestService
 InventoryController --> InventoryService
 SessionController --> Employees

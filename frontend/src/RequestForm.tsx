@@ -5,9 +5,21 @@ import { Textarea } from '@/components/ui/textarea'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { api, Failure, useData } from './api'
-import { checkPeriod, useAction, Choice, Dates, Field, kinds, local, Message, Modal } from './shared'
+import {
+  checkPeriod,
+  defaultPeriod,
+  useAction,
+  Choice,
+  Dates,
+  Field,
+  kinds,
+  local,
+  Message,
+  Modal,
+  Person,
+} from './shared'
 import { models } from './Catalog'
-import type { Card, Draft, Stock } from './types'
+import type { Card, Draft, Stock, User } from './types'
 
 // randomUUID доступен на localhost и HTTPS. В локальной сети есть getRandomValues.
 function formToken() {
@@ -21,29 +33,37 @@ function formToken() {
 
 export function RequestForm({
   draft,
+  user,
   stock,
+  stockError,
   revision,
   close,
   saved,
 }: {
   draft: Draft
+  user: User
   stock: Stock[]
+  stockError?: Failure
   revision: number
   close: () => void
   saved: (id: number) => void
 }) {
   const old = draft.original
+  const correcting = user.admin && old && old.employee_id !== user.id
+  const [note, setNote] = useState('')
   const [token] = useState(formToken)
   const [itemId, setItem] = useState(String(old?.item_id || draft.itemId || ''))
   const [quantity, setQuantity] = useState(String(old?.quantity || 1))
   const [reason, setReason] = useState(old?.reason || '')
   const [temporary, setTemporary] = useState(Boolean(old?.starts || draft.dates))
-  const [dates, setDates] = useState(
-    draft.dates || { starts: old?.starts ? local(old.starts) : '', ends: old?.ends ? local(old.ends) : '' },
-  )
+  const [dates, setDates] = useState(() => {
+    if (draft.dates) return draft.dates
+    if (old?.starts && old.ends) return { starts: local(old.starts), ends: local(old.ends) }
+    return defaultPeriod()
+  })
   const { data: current, error: readError } = useData<Card>(old ? '/requests/' + old.id : null, revision)
   const stale = (current && current.version !== old?.version) || readError?.status === 404
-  const { busy, run, error } = useAction()
+  const { busy, run, error, clearError } = useAction()
   const item = stock.find((s) => s.id === Number(itemId))
   const withDates = temporary && item?.kind === 'equipment'
   const samePeriod =
@@ -56,13 +76,21 @@ export function RequestForm({
     old.quantity === Number(quantity) &&
     old.reason === reason.trim() &&
     samePeriod
+  const fields = ['itemId', 'quantity', 'reason', 'starts', 'ends']
+  if (correcting) fields.push('note')
   const options = Object.fromEntries(models(stock).map((s) => [s.id, s.model + ' · ' + kinds[s.kind]]))
+
+  function clearDateError() {
+    if (error?.field === 'starts' || error?.field === 'ends') clearError()
+  }
 
   async function submit() {
     if (!item) throw new Failure('Выберите позицию', 400, 'itemId')
     if (!Number.isInteger(Number(quantity)) || Number(quantity) < 1) {
       throw new Failure('Укажите целое количество больше нуля', 400, 'quantity')
     }
+    if (Number(quantity) > 2147483647)
+      throw new Failure('Количество не может превышать 2 147 483 647', 400, 'quantity')
     if (withDates) checkPeriod(dates)
     if (!reason.trim()) throw new Failure('Укажите причину', 400, 'reason')
     const form = {
@@ -78,7 +106,12 @@ export function RequestForm({
       form.ends = old.ends
     }
     if (old) {
-      await api('/requests/' + old.id + '/edit?version=' + old.version, form)
+      if (correcting) {
+        if (!note.trim()) throw new Failure('Укажите причину исправления', 400, 'note')
+        await api('/requests/' + old.id + '/revise?version=' + old.version, { request: form, note })
+      } else {
+        await api('/requests/' + old.id + '/edit?version=' + old.version, form)
+      }
       saved(old.id)
     } else {
       const result = await api<{ id: number }>('/requests', form)
@@ -93,6 +126,27 @@ export function RequestForm({
         if (!busy) close()
       }}
     >
+      {correcting && (
+        <div className="text-sm space-y-1">
+          <Person name={old.employee} login={old.employee_login} />
+          <p className="sub">Изменения отправятся на повторное согласование. Брони будут сняты.</p>
+        </div>
+      )}
+      {!correcting && (user.managerId === null ? (
+        <p className="sub">Вы согласуете заявку сами</p>
+      ) : (
+        <p className="text-sm">
+          <span className="text-muted-foreground mr-2">Согласует</span>
+          <Person name={user.managerName} login={user.managerLogin} />
+        </p>
+      ))}
+      <Message error={stockError} />
+      {readError?.status !== 404 && <Message error={readError} />}
+      {!!itemId && !item && !stockError && (
+        <p className="notice" role="alert">
+          Модель убрана из каталога. Выберите другую позицию.
+        </p>
+      )}
       {stale && (
         <div role="alert" className="notice">
           Заявка {current?.status === 'cancelled' ? 'отменена' : 'изменилась'}. Черновик остался на экране.
@@ -100,6 +154,7 @@ export function RequestForm({
       )}
       <form
         className="stack"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
           if (!stale && !unchanged) run(submit)
@@ -110,7 +165,7 @@ export function RequestForm({
             id="itemId"
             label="Выберите позицию"
             options={options}
-            value={itemId}
+            value={item ? itemId : ''}
             onChange={setItem}
             className="w-full"
           />
@@ -128,11 +183,26 @@ export function RequestForm({
         </Field>
         {item?.kind === 'equipment' && (
           <Label className="py-1">
-            <Checkbox checked={temporary} onCheckedChange={(v) => setTemporary(v === true)} />
+            <Checkbox
+              checked={temporary}
+              onCheckedChange={(v) => {
+                clearDateError()
+                setTemporary(v === true)
+              }}
+            />
             На время
           </Label>
         )}
-        {withDates && <Dates dates={dates} change={setDates} error={error} />}
+        {withDates && (
+          <Dates
+            dates={dates}
+            error={error}
+            change={(period) => {
+              clearDateError()
+              setDates(period)
+            }}
+          />
+        )}
         <Field name="reason" label="Причина" error={error}>
           <Textarea
             id="reason"
@@ -143,14 +213,17 @@ export function RequestForm({
             onChange={(e) => setReason(e.target.value)}
           />
         </Field>
-        {(!error?.field || !['itemId', 'quantity', 'reason', 'starts', 'ends'].includes(error.field)) && (
-          <Message error={error} />
+        {correcting && (
+          <Field name="note" label="Причина исправления" error={error}>
+            <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} required maxLength={500} />
+          </Field>
         )}
+        {error && !fields.includes(error.field) && <Message error={error} />}
         <div className="actions">
           <Button type="button" disabled={busy} variant="outline" onClick={close}>
             Закрыть
           </Button>
-          <Button disabled={busy || stale || unchanged}>
+          <Button disabled={busy || stale || unchanged || (!!itemId && !item)}>
             {old ? 'Отправить заново' : 'На согласование'}
           </Button>
         </div>

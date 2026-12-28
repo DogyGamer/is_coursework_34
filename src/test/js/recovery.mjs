@@ -13,13 +13,20 @@ const port = socket.address().port
 socket.close()
 await once(socket, 'close')
 process.env.BASE_URL = 'http://127.0.0.1:' + port
-const { login, base } = await import('./client.mjs')
+const { login, base, checkTestDatabase } = await import('./client.mjs')
+checkTestDatabase(null) // Порт для дочернего процесса выбирается выше.
 let child
 
 async function start() {
   child = spawn(
     'java',
-    ['-jar', 'target/office.jar', '--server.address=127.0.0.1', '--server.port=' + port],
+    [
+      '-jar',
+      'target/office.jar',
+      '--spring.config.location=file:./src/main/resources/application.properties',
+      '--server.address=127.0.0.1',
+      '--server.port=' + port,
+    ],
     { stdio: 'inherit' },
   )
   for (let i = 0; i < 600; i++) {
@@ -63,8 +70,10 @@ try {
   assert.ok(ms <= 600000)
   console.log('Восстановление с повторным входом и чтением акта за ' + ms + ' мс. Заявка №' + id)
   const keeper = await login('spb')
+  await employee.action(id, 'confirm')
+  await employee.action(id, 'return/' + asset.id)
   await keeper.action(id, 'accept/' + asset.id, {
-    inventoryNo: asset.inventory_no,
+    numberChecked: true,
     working: true,
     complete: true,
   })

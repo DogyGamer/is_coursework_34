@@ -19,7 +19,7 @@ public class Operations {
 
     public int submit(Forms.Request form) {
         if (form.token() == null) {
-            throw Problem.invalid("token", "Отсутствует ключ формы");
+            throw Problem.invalid("token", "Откройте форму заявки заново");
         }
         int inserted = db.update("""
             INSERT INTO cp_submission(employee_id, token) VALUES(cp_actor(), ?)
@@ -52,6 +52,17 @@ public class Operations {
         db.update("CALL cp_cancel(?)", id);
     }
 
+    public void revise(int id, int revision, Forms.Revision form) {
+        var request = form.request();
+        db.update("CALL cp_revise(?, ?, ?, ?, ?, " + PERIOD + ", ?)", id, revision, request.itemId(),
+                request.quantity(), request.reason(), request.starts(), request.starts(), request.ends(), form.note());
+    }
+
+    public void correct(int id, Forms.Correction form) {
+        db.update("CALL cp_correct(?, ?, ?::int, ?, ?::boolean, ?::boolean, ?::boolean)",
+                id, form.action(), form.asset(), form.reason(), form.numberChecked(), form.complete(), form.working());
+    }
+
     public void decide(int id, int revision, Forms.Decision form) {
         db.update("CALL cp_decide(?, ?, ?, ?)", id, revision, form.approved(), clean(form.comment()));
     }
@@ -76,8 +87,8 @@ public class Operations {
         db.update("CALL cp_notify_return(?, ?)", id, asset);
     }
 
-    public void accept(int id, Forms.Return form) {
-        db.update("CALL cp_accept(?, ?, ?, ?, ?)", id, form.inventoryNo(),
+    public void accept(int id, String inventoryNo, Forms.Return form) {
+        db.update("CALL cp_accept(?, ?, ?, ?, ?)", id, inventoryNo,
                 form.complete(), form.working(), clean(form.note()));
     }
 

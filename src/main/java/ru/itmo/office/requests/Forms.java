@@ -36,9 +36,23 @@ public class Forms {
         @Size(max = 100, message = "Не более 100 символов") String ticket
     ) {}
 
+    public record Revision(
+        @NotNull(message = "Заполните заявку") @jakarta.validation.Valid Request request,
+        @NotBlank(message = "Укажите причину исправления")
+        @Size(max = 500, message = "Не более 500 символов") String note
+    ) {}
+
+    public record Correction(
+        @NotBlank(message = "Выберите действие") String action,
+        @Positive(message = "Выберите экземпляр") Integer asset,
+        @NotBlank(message = "Укажите причину исправления")
+        @Size(max = 500, message = "Не более 500 символов") String reason,
+        Boolean numberChecked, Boolean complete, Boolean working
+    ) {}
+
     public record Return(
-        @NotBlank(message = "Сверьте номер на корпусе")
-        @Size(max = 80, message = "Не более 80 символов") String inventoryNo,
+        @NotNull(message = "Подтвердите совпадение инвентарного номера")
+        @AssertTrue(message = "Подтвердите совпадение инвентарного номера") Boolean numberChecked,
         @NotNull(message = "Проверьте комплектность") Boolean complete,
         @NotNull(message = "Проверьте исправность") Boolean working,
         @Size(max = 2000, message = "Не более 2000 символов") String note

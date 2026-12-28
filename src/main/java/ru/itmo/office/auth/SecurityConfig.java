@@ -25,6 +25,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
                 .requestMatchers("/", "/index.html", "/assets/**", "/api/csrf").permitAll()
+                .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .anyRequest().authenticated())
             .requestCache(cache -> cache.disable())
             .exceptionHandling(errors -> errors.authenticationEntryPoint(
@@ -39,7 +40,8 @@ public class SecurityConfig {
                         res.setStatus(401);
                     }
                 }).permitAll())
-            .logout(logout -> logout.logoutUrl("/api/logout")
+            // Spring удаляет авторизацию и CSRF. Параллельные запросы ещё читают сам HttpSession.
+            .logout(logout -> logout.logoutUrl("/api/logout").invalidateHttpSession(false)
                 .logoutSuccessHandler((req, res, user) -> res.setStatus(204)))
             .build();
     }

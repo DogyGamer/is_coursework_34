@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test, before } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
-import { login, base } from './client.mjs'
+import { login, base, checkTestDatabase } from './client.mjs'
 
 let anna, ivan, lead, spb, msk, other
 const name = 'Тест ' + Date.now()
@@ -23,6 +23,7 @@ async function approved(item = 2, count = 1, dates = {}) {
 }
 
 before(async () => {
+  checkTestDatabase()
   ;[anna, ivan, lead, spb, msk, other] = await Promise.all(
     ['anna', 'ivan', 'lead', 'spb', 'msk', 'spb'].map(login),
   )
@@ -36,6 +37,9 @@ test('Сеанс, роли, фильтры, защита от CSRF', async () =>
   const find = (name) => lead.send('/requests?scope=team&search=' + encodeURIComponent(name))
   const byName = await find('Анна Орлова')
   assert.ok(byName.total > 0)
+  assert.equal((await find('ANNA')).total, byName.total)
+  assert.equal((await anna.send('/me')).managerLogin, 'lead')
+  assert.equal((await lead.send('/me')).managerLogin, 'director')
   assert.equal((await find('анна орлова')).total, byName.total)
   assert.equal((await find('ОРЛОВА')).total, byName.total)
   assert.equal((await find('№ 2')).rows[0].id, 2)
@@ -53,9 +57,45 @@ test('Сеанс, роли, фильтры, защита от CSRF', async () =>
     ).length > 0,
   )
   const id = await lead.submit(5)
+  const card = await lead.get(id)
+  assert.equal(card.employee_login, 'lead')
+  assert.equal(card.manager_login, 'director')
   await lead.action(id, 'decision', { approved: true }, 403)
   await (await login('director')).action(id, 'decision', { approved: true })
   await lead.action(id, 'cancel')
+})
+
+test('Директор согласует свою заявку, а выдачу и приёмку оформляет ответственный', async () => {
+  const director = await login('director')
+  const me = await director.send('/me')
+  assert.equal(me.managerId, null)
+  const id = await director.submit(2)
+  const pending = await director.get(id)
+  assert.equal(pending.status, 'pending')
+  assert.equal(pending.manager_id, me.id)
+  assert.equal(await countRequest(director, 'team', id, 'pending'), 1)
+  assert.equal(await countRequest(spb, 'desk', id), 0)
+
+  await director.action(id, 'decision', { approved: true })
+  const approved = await director.get(id)
+  assert.equal(approved.status, 'approved')
+  assert.equal(approved.manager_login, 'director')
+  assert.equal(approved.can_issue, false)
+  const [asset] = (await spb.get(id)).choices
+  await director.action(id, 'give', give([asset.id]), 403)
+  await spb.action(id, 'give', give([asset.id]))
+  assert.equal((await director.get(id)).keeper_login, 'spb')
+
+  await director.action(id, 'confirm')
+  await director.action(id, 'return/' + asset.id)
+  const check = { numberChecked: true, working: true, complete: true }
+  await director.action(id, 'accept/' + asset.id, check, 403)
+  await spb.action(id, 'accept/' + asset.id, check)
+  const [loan] = (await director.get(id)).loans
+  assert.ok(loan.returned_at)
+  assert.equal(loan.accepted_login, 'spb')
+  const report = await director.send('/requests/dashboard')
+  assert.ok(report.employees.some((row) => row.id === me.id && row.issues > 0))
 })
 
 test('Повторная отправка, валидация, отказ и повторное согласование', async () => {
@@ -89,8 +129,7 @@ test('Позднее событие long polling и отмена при откр
 })
 
 test('Две выдачи последнего устройства, атомарность, чужой офис, подтверждение', async () => {
-  const { id: item } = await spb.send('/inventory/models', { kind: 'device', model: name })
-  await spb.send('/inventory/stock/' + item, { previous: 0, quantity: 1 })
+  const { id: item } = await spb.send('/inventory/models', { kind: 'device', model: name, quantity: 1 })
   await spb.send('/inventory/stock/' + item, { previous: 0, quantity: 55 }, 409)
   const ids = await Promise.all([approved(item), approved(item)])
   await msk.action(ids[0], 'give', {}, 409)
@@ -103,6 +142,38 @@ test('Две выдачи последнего устройства, атома�
   await anna.action(ids[winner], 'confirm')
   assert.ok((await spb.get(ids[winner])).received_at)
   await anna.action(ids[1 - winner], 'cancel')
+})
+
+test('Для приёмки нужны ответ получателя, запрос возврата и сверка номера', async () => {
+  const id = await approved()
+  const [asset] = (await msk.get(id)).choices
+  await msk.action(id, 'give', give([asset.id]))
+  const notify = 'return/' + asset.id
+  const accept = 'accept/' + asset.id
+  const inspection = { complete: true, working: true }
+  const checked = { ...inspection, numberChecked: true }
+
+  assert.equal(await countRequest(msk, 'issued', id, 'unconfirmed'), 1)
+  await msk.action(id, accept, checked, 409)
+  await anna.action(id, notify, {}, 409)
+  assert.equal((await anna.get(id)).loans[0].requested_at, null)
+  await anna.action(id, 'confirm')
+  assert.equal(await countRequest(msk, 'issued', id, 'returning'), 0)
+  await msk.action(id, accept, checked, 409)
+  await anna.action(id, notify)
+  assert.equal(await countRequest(msk, 'issued', id, 'returning'), 1)
+  const before = await msk.get(id)
+  assert.ok(before.loans[0].requested_at)
+  for (const form of [inspection, { ...inspection, numberChecked: false }]) {
+    const error = await msk.action(id, accept, form, 400)
+    assert.equal(error.field, 'numberChecked')
+  }
+  assert.equal((await msk.get(id)).version, before.version)
+  await msk.action(id, accept, checked)
+  assert.equal(await countRequest(msk, 'issued', id, 'returning'), 0)
+  const loan = (await anna.get(id)).loans[0]
+  assert.ok(loan.returned_at)
+  assert.equal(loan.accepted_login, 'msk')
 })
 
 test('Бронирование, замена номера, акт, проблема, частичный возврат и ремонт', async () => {
@@ -124,14 +195,18 @@ test('Бронирование, замена номера, акт, пробле�
   await anna.action(id, 'confirm', { problem: 'Нет кабеля', ticket: 'T-1' })
   assert.equal((await spb.get(id)).problem, 'Нет кабеля')
   await anna.action(id, 'return/' + b.id)
-  const ret = { complete: false, working: false, note: 'Нужен ремонт', inventoryNo: b.inventory_no }
-  await spb.action(id, 'accept/' + c.id, ret, 400)
+  const ret = { complete: false, working: false, note: 'Нужен ремонт', numberChecked: true }
+  await spb.action(id, 'accept/' + c.id, ret, 409)
   await spb.action(id, 'accept/' + b.id, ret)
-  assert.equal((await anna.get(id)).loans.filter((l) => !l.returned_at).length, 1)
+  const remaining = (await anna.get(id)).loans.filter((l) => !l.returned_at)
+  assert.deepEqual(remaining.map((loan) => loan.asset_id), [c.id])
+  assert.equal(remaining[0].requested_at, null)
   await spb.action(id, 'accept/' + b.id, ret, 409)
-  await spb.action(id, 'accept/' + c.id, { complete: true, working: true, inventoryNo: c.inventory_no })
+  await anna.action(id, 'return/' + c.id)
+  await spb.action(id, 'accept/' + c.id, { complete: true, working: true, numberChecked: true })
   assert.equal((await anna.get(id)).on_loan, false)
-  await spb.send('/inventory/assets/' + b.id, { working: true })
+  const damaged = (await spb.send('/inventory')).find((a) => a.id === b.id)
+  await spb.send('/inventory/assets/' + b.id, { working: true, version: damaged.version })
   assert.ok((await spb.send('/inventory/history/2?asset=' + b.id)).length >= 3)
 })
 
@@ -160,8 +235,10 @@ test('Две сессии, один экземпляр, защита от пер
   for (const id of [permanent, another]) {
     const card = await anna.get(id)
     if (card.status === 'issued') {
+      await anna.action(id, 'confirm')
+      await anna.action(id, 'return/' + asset)
       await spb.action(id, 'accept/' + asset, {
-        inventoryNo: card.loans[0].inventory_no,
+        numberChecked: true,
         complete: true,
         working: true,
       })
@@ -173,7 +250,7 @@ test('Ошибки формы возвращают имя поля, заявка
   const request = { itemId: 2, quantity: 1, reason: 'Проверка', token: crypto.randomUUID(), ...slot }
   const invalid = [
     ['quantity', [null, 0, -1, 1.25, 2147483648, '2']],
-    ['reason', [null, '\u00a0  ', 'a\0b', 'X'.repeat(2001), 17]],
+    ['reason', [null, '\u00a0  ', '\u200b', 'a\0b', 'X'.repeat(2001), 17]],
     ['itemId', [0, -1, 1.2]],
     ['starts', ['вчера', '2027-02-30T10:00:00Z', '0000-01-01T00:00:00Z']],
     ['ends', ['завтра', '+10000-01-01T00:00:00Z']],
@@ -203,19 +280,25 @@ test('Учёт остатков, уникальные номера и запре
   await spb.send('/inventory/models', { ...model, model: '  ' }, 400)
   await spb.send('/inventory/models', { ...model, kind: 'unknown' }, 400)
   assert.equal((await spb.send('/inventory/models', model, 400)).field, 'model')
-  await spb.send('/inventory/assets', { itemId, inventoryNo: '\t' }, 400)
+  for (const inventoryNo of ['\t', 'MON-0\u200b1', 'A1\tA2']) {
+    const error = await spb.send('/inventory/assets', { itemId, inventoryNo }, 400)
+    assert.equal(error.field, 'inventoryNo')
+  }
   await spb.send('/inventory/assets', { itemId, inventoryNo: number })
   const duplicate = await msk.send('/inventory/assets', { itemId, inventoryNo: ' ' + number + ' ' }, 400)
   assert.equal(duplicate.field, 'inventoryNo')
   const asset = (await spb.send('/inventory')).find((a) => a.inventory_no === number)
-  await msk.send('/inventory/assets/' + asset.id, { working: false }, 409)
-  await spb.send('/inventory/assets/' + asset.id, { working: null }, 400)
+  const condition = { working: false, version: asset.version }
+  await msk.send('/inventory/assets/' + asset.id, condition, 409)
+  await spb.send('/inventory/assets/' + asset.id, { working: null, version: asset.version }, 400)
+  await spb.send('/inventory/assets/' + asset.id, { working: false }, 400)
   for (const quantity of [-1, 0.1, null]) {
     await spb.send('/inventory/stock/1', { previous: 0, quantity }, 400)
   }
   const id = await approved(itemId, 1, slot)
   assert.equal((await spb.get(id)).choices[0].id, asset.id)
-  await spb.send('/inventory/assets/' + asset.id, { working: false })
+  await spb.send('/inventory/assets/' + asset.id, condition)
+  await spb.send('/inventory/assets/' + asset.id, { working: true, version: asset.version }, 409)
   await spb.action(id, 'book', { assets: [asset.id] }, 409)
   await spb.action(id, 'give', give([asset.id]), 409)
   assert.deepEqual((await spb.get(id)).choices, [])
@@ -232,7 +315,15 @@ test('Повреждённые акты и неверные номера не м
   }
   await spb.action(id, 'book', { assets: [asset] })
   const booked = await spb.get(id)
-  for (const bytes of ['', pdf.slice(0, 100), Buffer.alloc(10 * 1024 * 1024 + 1)]) {
+  const invalidFiles = [
+    '',
+    pdf.slice(0, 100),
+    '%PDF-1.6\nЭто не документ\nstartxref\n0\n%%EOF',
+    Buffer.from('ffd8ff' + '00'.repeat(30) + 'ffd9', 'hex'),
+    Buffer.from('89504e470d0a1a0a' + '00'.repeat(30) + '49454e44ae426082', 'hex'),
+    Buffer.alloc(10 * 1024 * 1024 + 1),
+  ]
+  for (const bytes of invalidFiles) {
     const error = await spb.action(id, 'give', give([asset], bytes), 400, booked.version)
     assert.equal(error.field, 'act')
   }
@@ -241,17 +332,56 @@ test('Повреждённые акты и неверные номера не м
   assert.ok((await anna.get(id)).bookings.every((b) => b.state !== 'reserved'))
 })
 
-test('Выдача из другого офиса списывает устройства у выдавшего', async () => {
-  const { id: itemId } = await msk.send('/inventory/models', { kind: 'device', model: 'Хаб ' + Date.now() })
-  const path = '/inventory/stock/' + itemId
-  await msk.send(path, { previous: 0, quantity: 4 })
+test('Поиск по активной брони, защита от замены на тот же номер и перевода в ожидание', async () => {
+  const model = 'Тестер Ω ' + Date.now()
+  const item = await spb.send('/inventory/models', { kind: 'equipment', model })
+  await spb.send('/inventory/assets', { itemId: item.id, inventoryNo: '№П-' + item.id })
+  const id = await approved(item.id, 1, slot)
+  const [asset] = (await spb.get(id)).choices
+  const find = async (term) => {
+    const page = await anna.send('/requests?scope=mine&filter=all&search=' + encodeURIComponent(term))
+    return page.rows.some((row) => row.id === id)
+  }
+  await spb.action(id, 'book', { assets: [asset.id] })
+  const card = await spb.get(id)
+  assert.ok(await find(asset.inventory_no))
+  assert.ok(await find(model))
+  assert.ok(await find('#' + id))
+  assert.ok(await find('№\u00a000' + id))
+  const admin = await login('admin')
+  const history = await admin.send('/admin/history?search=' + encodeURIComponent(asset.inventory_no))
+  assert.ok(history.rows.some((row) => row.request_id === id))
+  await spb.action(id, 'book', { assets: [asset.id], replace: asset.id }, 400)
+  await spb.action(id, 'wait', { reason: 'Ждём поступления' }, 409)
+  assert.equal((await spb.get(id)).version, card.version)
+  await anna.action(id, 'cancel')
+  assert.equal(await find(asset.inventory_no), false)
+})
+
+test('Заявка видна в общей очереди другого офиса, выдача списывает устройства у выдавшего', async () => {
+  const { id: itemId } = await msk.send('/inventory/models', {
+    kind: 'device',
+    model: 'Хаб ' + Date.now(),
+    quantity: 4,
+  })
   const id = await approved(itemId, 3)
+  const queue = '/requests?scope=desk&search=' + encodeURIComponent('№' + id)
+  assert.equal((await msk.send(queue)).total, 1)
+  assert.equal((await anna.get(id)).assigned_id, null)
   await spb.action(id, 'give', {}, 409)
   await msk.action(id, 'give')
-  assert.equal((await anna.get(id)).source, 'Москва')
+  assert.equal((await msk.send(queue)).total, 0)
+  assert.equal((await spb.send(queue)).total, 0)
+  const card = await anna.get(id)
+  assert.equal(card.source, 'Москва')
+  assert.equal(card.keeper_login, 'msk')
   const positions = (await anna.send('/catalog')).filter((item) => item.id === itemId)
-  assert.equal(positions.find((i) => i.office === 'Москва').available, 1)
-  assert.equal(positions.find((i) => i.office === 'Санкт-Петербург').available, 0)
+  const source = positions.find((i) => i.office === 'Москва')
+  const home = positions.find((i) => i.office === 'Санкт-Петербург')
+  assert.equal(source.registered, true)
+  assert.equal(source.available, 1)
+  assert.equal(home.registered, false)
+  assert.equal(home.available, 0)
   await anna.action(id, 'confirm')
 })
 
@@ -280,7 +410,7 @@ test('Будущая заявка остаётся в очереди, бронь
 test('Срок закрывает рабочие очереди, но сотрудник может перенести заявку или отменить её', async () => {
   const queue = async () => (await lead.send('/requests/dashboard')).queue
   const before = await queue()
-  const term = { starts: slot.starts, ends: new Date(Date.now() + 5000) }
+  const term = { starts: new Date(Date.now() - 15 * 60000), ends: new Date(Date.now() + 5000) }
   const rejected = await anna.submit(2, 1, term)
   await lead.action(rejected, 'decision', { approved: false, comment: 'Есть свободный экран' })
   const pending = await anna.submit(2, 1, term)
@@ -333,7 +463,7 @@ test('Срок закрывает рабочие очереди, но сотру
 
 test('Конец срока освобождает неиспользованную бронь, но не выданный экземпляр', async () => {
   const ends = new Date(Date.now() + 5000)
-  const term = { starts: slot.starts, ends }
+  const term = { starts: new Date(Date.now() - 15 * 60000), ends }
   const missed = await approved(2, 1, term)
   const issued = await approved(2, 1, term)
   const [a, b] = (await spb.get(missed)).choices
@@ -364,7 +494,9 @@ test('Конец срока освобождает неиспользованн�
   assert.ok(choices.some((item) => item.id === a.id))
   assert.ok(!choices.some((item) => item.id === b.id))
   await spb.action(next, 'book', { assets: [b.id] }, 409)
-  await spb.action(issued, 'accept/' + b.id, { inventoryNo: b.inventory_no, working: true, complete: true })
+  await anna.action(issued, 'confirm')
+  await anna.action(issued, 'return/' + b.id)
+  await spb.action(issued, 'accept/' + b.id, { numberChecked: true, working: true, complete: true })
   assert.equal(await countRequest(lead, 'team', issued, 'overdue'), 0)
   await spb.action(next, 'book', { assets: [b.id] })
   await anna.action(next, 'cancel')
@@ -376,7 +508,7 @@ test('Аналитика по своей команде совпадает с з
   await anna.send(path + '30', null, 403)
   await spb.send(path + '30', null, 403)
   await lead.send(path + '365', null, 400)
-  const director = await login('director')
+  const moscow = await login('lead_msk')
   const total = (rows, key) => rows.reduce((sum, row) => sum + row[key], 0)
   for (const days of [7, 30, 90]) {
     const report = await lead.send(path + days)
@@ -390,15 +522,45 @@ test('Аналитика по своей команде совпадает с з
     }
   }
   const team = await lead.send(path + 30)
-  const supervisors = await director.send(path + 30)
+  const otherTeam = await moscow.send(path + 30)
   const id = await anna.submit(5)
   const current = await lead.send(path + 30)
   assert.equal(current.queue.pending, team.queue.pending + 1)
   assert.equal(total(current.activity, 'requests'), total(team.activity, 'requests') + 1)
-  assert.deepEqual((await director.send(path + 30)).employees, supervisors.employees)
+  assert.deepEqual((await moscow.send(path + 30)).employees, otherTeam.employees)
   await approve(id)
   const after = await lead.send(path + 30)
   assert.equal(after.queue.approved, team.queue.approved + 1)
   assert.equal(after.queue.pending, team.queue.pending)
   await anna.action(id, 'cancel')
+})
+
+test('Аналитика директора охватывает все офисы, согласование остаётся за прямым руководителем', async () => {
+  const director = await login('director')
+  const admin = await login('admin')
+  await lead.send('/requests?scope=company', null, 403)
+  await anna.send('/requests?scope=company', null, 403)
+  await director.send('/requests/2/act', null, 403)
+  await director.send('/requests?scope=admin', null, 403)
+  const first = await anna.submit(5)
+  const second = await ivan.submit(5)
+  const report = await director.send('/requests/dashboard?days=7')
+  for (const [filter, count] of Object.entries(report.queue)) {
+    const company = await director.send('/requests?scope=company&filter=' + filter)
+    const all = await admin.send('/requests?scope=admin&filter=' + filter)
+    assert.equal(company.total, all.total)
+    assert.equal(count, company.total)
+  }
+  for (const [id, username] of [[first, 'anna'], [second, 'ivan']]) {
+    assert.ok(report.employees.some((row) => row.login === username && row.requests > 0))
+    assert.equal((await director.send('/people/' + username)).login, username)
+    assert.equal(await countRequest(director, 'company', id, 'pending'), 1)
+    assert.equal(await countRequest(director, 'team', id, 'pending'), 0)
+    assert.equal((await director.get(id)).employee_login, username)
+    await director.action(id, 'decision', { approved: true }, 403)
+  }
+  await approve(first)
+  assert.equal(await countRequest(director, 'company', first, 'approved'), 1)
+  await anna.action(first, 'cancel')
+  await ivan.action(second, 'cancel')
 })

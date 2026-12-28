@@ -9,7 +9,7 @@ BEGIN
     RAISE NOTICE 'Сотрудников %, экземпляров %, запросов %, выдач %, сумма %',
         users_count, assets_count, requests_count, issues_count,
             requests_count + issues_count;
-    IF users_count <> 100 OR assets_count <> 1000
+    IF users_count <> 101 OR assets_count <> 1000
         OR requests_count <> 5600 OR issues_count <> 5000 THEN
         RAISE EXCEPTION 'Объём тестовых данных не совпадает с заданным в seed.sql';
     END IF;
@@ -20,7 +20,9 @@ BEGIN
         LEFT JOIN cp_receipt c ON c.request_id=r.id
         LEFT JOIN cp_loan l ON l.request_id=r.id
         WHERE r.created_at > d.decided_at OR d.decided_at > i.issued_at
-           OR i.issued_at > c.received_at OR i.issued_at > l.returned_at
+           OR i.issued_at > c.received_at
+           OR (l.requested_at IS NOT NULL AND (c.received_at IS NULL OR c.received_at > l.requested_at))
+           OR (l.returned_at IS NOT NULL AND (l.requested_at IS NULL OR l.requested_at > l.returned_at))
     ) THEN
         RAISE EXCEPTION 'Проверьте последовательность событий в seed.sql';
     END IF;

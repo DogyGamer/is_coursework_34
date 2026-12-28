@@ -60,3 +60,21 @@
   .section { @apply border-t pt-5 flex flex-col gap-3; }
   .page { @apply mx-auto w-full max-w-[1400px] px-4 py-6 md:p-8 lg:px-10; }
 }
+
+@media (max-width: 56rem) {
+  .compact-list, .compact-list tbody, .compact-list tr { @apply block w-full min-w-0; }
+  .compact-list thead, .compact-list td:empty { display: none; }
+  .compact-list tr { @apply relative px-4 py-3; }
+  .compact-list tbody tr:first-child { @apply border-t-0; }
+  .compact-list td { @apply block px-0 py-1 min-w-0 wrap-anywhere; }
+  .compact-list td[data-label] { @apply grid grid-cols-[7.5rem_1fr] items-center gap-x-2; }
+  .compact-list td[data-label]::before { content: attr(data-label); @apply text-xs text-muted-foreground; }
+  .compact-list td[data-label] > * { @apply col-start-2 justify-self-start; }
+  .compact-list.staff td:first-child { @apply absolute right-4; }
+  .compact-list.staff td:nth-child(2) { @apply pr-8; }
+  .compact-list.staff thead { display: block; }
+  .compact-list.staff th { display: none; }
+  .compact-list.staff th:first-child { @apply flex items-center gap-2 p-0 h-6 w-full; }
+  .compact-list.staff th:first-child::after { content: 'Выбрать всех по фильтру'; }
+  .compact-list.staff tbody { @apply border-t; }
+}

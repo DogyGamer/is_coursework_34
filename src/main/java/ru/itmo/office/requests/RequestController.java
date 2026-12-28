@@ -59,6 +59,18 @@ public class RequestController {
         service.cancel(id, version);
     }
 
+    @PostMapping("/{id}/revise")
+    public void revise(@PathVariable int id, @RequestParam long version,
+                       @Valid @RequestBody Forms.Revision form) {
+        service.revise(id, version, form);
+    }
+
+    @PostMapping("/{id}/correction")
+    public void correct(@PathVariable int id, @RequestParam long version,
+                        @Valid @RequestBody Forms.Correction form) {
+        service.correct(id, version, form);
+    }
+
     @PostMapping("/{id}/decision")
     public void decide(@PathVariable int id, @RequestParam long version, @Valid @RequestBody Forms.Decision form) {
         service.decide(id, version, form);

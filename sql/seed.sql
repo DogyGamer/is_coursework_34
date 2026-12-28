@@ -7,9 +7,39 @@ INSERT INTO cp_employee(login, full_name, office_id, manager_id, is_keeper) VALU
   ('director', 'Ирина Волкова',     1, NULL, false),
   ('lead',     'Олег Котов',        1, 1, false),
   ('anna',     'Анна Орлова',       1, 2, false),
-  ('spb',      'Максим Смирнов',    1, 1, true),
-  ('msk',      'Екатерина Белова',  2, 1, true),
+  ('spb',      'Максим Смирнов',    1, 2, true),
+  ('msk',      'Екатерина Белова',  2, 2, true),
   ('ivan',     'Иван Зайцев',       2, 2, false);
+
+-- Ещё 94 сотрудника. Логины test1...test94 использует JMeter.
+WITH names AS (
+    SELECT n, (n-1) / 2 % 10 + 1 AS first_name, ((n-1) / 20 + (n-1) / 2) % 10 + 1 AS last_name
+    FROM generate_series(1,94) n
+)
+INSERT INTO cp_employee(login, full_name, office_id, manager_id)
+SELECT 'test'||n,
+    CASE WHEN n % 2 = 1 THEN
+        (ARRAY['Андрей','Никита','Артём','Михаил','Дмитрий',
+               'Роман','Алексей','Денис','Виктор','Кирилл'])[first_name] || ' ' ||
+        (ARRAY['Соколов','Фёдоров','Кузнецов','Морозов','Андреев',
+               'Карпов','Мельников','Савельев','Васильев','Егоров'])[last_name]
+    ELSE
+        (ARRAY['Мария','Ирина','Вероника','Елена','Алиса',
+               'Ольга','Валерия','Софья','Марина','Юлия'])[first_name] || ' ' ||
+        (ARRAY['Громова','Павлова','Соловьёва','Николаева','Крылова',
+               'Петрова','Макарова','Тихонова','Козлова','Миронова'])[last_name]
+    END,
+    CASE WHEN n % 7 < 4 THEN 1 ELSE 2 END,
+    2
+FROM names ORDER BY n;
+
+INSERT INTO cp_employee(login, full_name, office_id, manager_id)
+VALUES ('lead_msk', 'Дмитрий Соколов', 2, 1);
+UPDATE cp_employee SET manager_id = (SELECT id FROM cp_employee WHERE login='lead_msk')
+WHERE office_id=2 AND login<>'lead_msk';
+
+-- Первоначальный приход предшествует выдачам в загружаемой истории.
+ALTER TABLE cp_log ALTER COLUMN happened_at SET DEFAULT (now() - interval '16 months');
 SET LOCAL cp.actor = '4';
 INSERT INTO cp_item(model, kind) VALUES
   ('USB-тестер T1', 'device'), ('Dell P2422H', 'equipment'),
@@ -23,6 +53,7 @@ INSERT INTO cp_stock VALUES (2,1,5);
 INSERT INTO cp_asset(inventory_no,office_id,item_id)
     VALUES ('MON-04',2,2), ('NB-02',2,3);
 
+ALTER TABLE cp_log ALTER COLUMN happened_at SET DEFAULT clock_timestamp();
 SET LOCAL cp.actor = '3';
 SELECT cp_submit(1,2,'Показать тестеры на встрече с партнёрами'); -- 1
 SELECT cp_submit(2,2,'На стенд',
@@ -46,8 +77,10 @@ CALL cp_decide(1,1,true);
 CALL cp_decide(2,1,true);
 CALL cp_decide(3,1,true);
 CALL cp_decide(4,1,true);
+SET LOCAL cp.actor = '101'; -- lead_msk
 CALL cp_decide(5,1,true);
 CALL cp_decide(6,1,false,'Для запуска уже выделили сервер');
+SET LOCAL cp.actor = '2';
 CALL cp_decide(8,1,true);
 CALL cp_decide(9,1,true);
 CALL cp_decide(10,1,true);
@@ -69,37 +102,18 @@ ALTER TABLE cp_receipt ALTER COLUMN received_at SET DEFAULT clock_timestamp();
 SET LOCAL cp.actor = '3';
 CALL cp_confirm(1);
 CALL cp_confirm(2,'У второго монитора нет кабеля питания','HD-147');
+CALL cp_confirm(10,'Плата не определяется по USB');
 ALTER TABLE cp_receipt ALTER COLUMN received_at SET DEFAULT now();
 CALL cp_notify_return(2,1);
+CALL cp_notify_return(10,5);
 CALL cp_cancel(8);
 CALL cp_edit(9,1,1,2,'Для проверки партии');
 SET LOCAL cp.actor = '4';
 CALL cp_accept(2,'MON-01',true,true);
 CALL cp_accept(10,'DEV-01',true,false,'Плата не определяется по USB');
 
--- Ещё 94 сотрудника. Логины test1...test94 использует JMeter.
-WITH names AS (
-    SELECT n, (n-1) / 2 % 10 + 1 AS first_name, ((n-1) / 20 + (n-1) / 2) % 10 + 1 AS last_name
-    FROM generate_series(1,94) n
-)
-INSERT INTO cp_employee(login, full_name, office_id, manager_id)
-SELECT 'test'||n,
-    CASE WHEN n % 2 = 1 THEN
-        (ARRAY['Андрей','Никита','Артём','Михаил','Дмитрий',
-               'Роман','Алексей','Денис','Виктор','Кирилл'])[first_name] || ' ' ||
-        (ARRAY['Соколов','Фёдоров','Кузнецов','Морозов','Андреев',
-               'Карпов','Мельников','Савельев','Васильев','Егоров'])[last_name]
-    ELSE
-        (ARRAY['Мария','Ирина','Вероника','Елена','Алиса',
-               'Ольга','Валерия','Софья','Марина','Юлия'])[first_name] || ' ' ||
-        (ARRAY['Громова','Павлова','Соловьёва','Николаева','Крылова',
-               'Петрова','Макарова','Тихонова','Козлова','Миронова'])[last_name]
-    END,
-    CASE WHEN n % 7 < 4 THEN 1 ELSE 2 END,
-    CASE WHEN n % 11 IN (2,7) THEN 1 ELSE 2 END
-FROM names ORDER BY n;
-
 SELECT setseed(0.42);
+ALTER TABLE cp_log ALTER COLUMN happened_at SET DEFAULT (now() - interval '16 months');
 SET LOCAL TIME ZONE 'Europe/Moscow';
 SET LOCAL cp.actor = '4';
 INSERT INTO cp_item(model, kind) VALUES
@@ -150,13 +164,18 @@ DECLARE
     decided timestamptz;
     issued timestamptz;
     received timestamptz;
+    requested timestamptz;
     returned timestamptz;
     term tstzrange;
     expiring int := 0;
 BEGIN
     -- Сначала обрабатываем старые заявки. Открытые поступили за последние дни.
     FOR sample IN
-        SELECT n, 7 + floor(random()*94)::int AS person_id, CASE
+        SELECT n, CASE WHEN n % 180=0 THEN 101
+                       WHEN n % 90=0 THEN 2
+                       WHEN n % 41=0 THEN 4 + (n % 2)
+                       ELSE 7 + floor(random()*94)::int END AS person_id,
+               CASE
                    WHEN n <= issues THEN 'issued'
                    WHEN n <= issues + 334 THEN 'rejected'
                    WHEN n <= requests - 32 THEN 'cancelled'
@@ -266,6 +285,12 @@ BEGIN
         END IF;
         IF equipment AND sample.age > 30 THEN
             returned := issued + (3 + sample.n % 25) * interval '1 day';
+            requested := returned - (15 + sample.n % 90) * interval '1 minute';
+            PERFORM set_config('cp.actor', person.id::text, true);
+            PERFORM set_config('cp.event_at', requested::text, true);
+            UPDATE cp_loan SET requested_at=requested WHERE request_id=req AND asset_id=asset.id;
+
+
             PERFORM set_config('cp.actor', keeper::text, true);
             PERFORM set_config('cp.event_at', returned::text, true);
             UPDATE cp_loan SET returned_at=returned, accepted_by=keeper, complete=true, working=true

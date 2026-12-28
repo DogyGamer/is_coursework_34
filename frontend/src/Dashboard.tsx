@@ -3,7 +3,7 @@ import { ArrowUpRight, CalendarClock, ClipboardCheck, Hourglass, PackageCheck } 
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useData } from './api'
-import { Empty, Message, Pager, SearchBox } from './shared'
+import { Empty, Message, Pager, Person, SearchBox } from './shared'
 
 const counters = [
   { filter: 'pending', label: 'На согласовании', icon: ClipboardCheck },
@@ -17,6 +17,7 @@ type Model = { id: number; model: string; requests: number; units: number }
 type Employee = {
   id: number
   name: string
+  login: string
   office: string
   requests: number
   issues: number
@@ -132,7 +133,7 @@ function Employees({ rows }: { rows: Employee[] }) {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const term = query.trim().toLowerCase()
-  const list = rows.filter((e) => e.name.toLowerCase().includes(term))
+  const list = rows.filter((e) => (e.name + ' ' + e.login).toLowerCase().includes(term))
   const current = Math.max(0, Math.min(page, Math.floor((list.length - 1) / 20)))
 
   return (
@@ -163,8 +164,10 @@ function Employees({ rows }: { rows: Employee[] }) {
           <tbody>
             {list.slice(current * 20, current * 20 + 20).map((e) => (
               <tr key={e.id}>
-                <td className="whitespace-nowrap">{e.name}</td>
-                <td className="text-muted-foreground">{e.office}</td>
+                <td className="min-w-40">
+                  <Person name={e.name} login={e.login} />
+                </td>
+                <td className="text-muted-foreground wrap-anywhere">{e.office}</td>
                 <td className="text-right">{e.requests}</td>
                 <td className="text-right">{e.issues}</td>
                 <td className="text-right">{e.units}</td>

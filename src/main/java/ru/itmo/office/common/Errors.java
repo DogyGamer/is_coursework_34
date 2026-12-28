@@ -5,6 +5,7 @@ import org.postgresql.util.PSQLException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -33,7 +34,8 @@ public class Errors {
         if (error == null) {
             return problem(new Problem(400, "Проверьте поля формы"));
         }
-        return problem(Problem.invalid(error.getField(), error.getDefaultMessage()));
+        String field = error.getField();
+        return problem(Problem.invalid(field.substring(field.lastIndexOf('.') + 1), error.getDefaultMessage()));
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
@@ -54,30 +56,48 @@ public class Errors {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     ResponseEntity<?> malformed(HttpMessageNotReadableException e) {
         if (e.getCause() instanceof JacksonException json && !json.getPath().isEmpty()) {
-            String field = json.getPath().get(0).getPropertyName();
+            String field = json.getPath().get(json.getPath().size() - 1).getPropertyName();
             if (field != null) {
                 return badValue(field);
             }
         }
-        return problem(new Problem(400, "Проверьте формат запроса"));
+        return problem(new Problem(400, "Не удалось прочитать данные формы. Проверьте заполненные поля."));
     }
 
     private ResponseEntity<?> badValue(String field) {
         String message = switch (field) {
             case "starts", "ends" -> "Укажите дату и время";
+            case "enabled" -> "Выберите состояние учётной записи";
+            case "keeper" -> "Укажите данные ответственного";
+            case "login" -> "Введите логин латинскими буквами без пробелов";
+            case "password" -> "Проверьте пароль и введите его заново";
+            case "reason" -> "Проверьте текст причины";
+            case "comment", "note" -> "Проверьте текст комментария";
+            case "problem" -> "Проверьте описание проблемы";
+            case "ticket" -> "Проверьте номер обращения";
+            case "numberChecked" -> "Подтвердите совпадение инвентарного номера";
+            case "complete" -> "Укажите комплектность";
+            case "working" -> "Укажите состояние оборудования";
+            case "role" -> "Выберите роль сотрудника";
+            case "inventoryNo" -> "Уберите невидимые символы. Каждый номер вводите с новой строки";
+            case "name", "fullName", "model" -> "Уберите переносы строк и невидимые символы";
+            case "officeId" -> "Выберите офис";
+            case "deputyId" -> "Проверьте заместителя";
+            case "keeperId" -> "Выберите ответственного";
+            case "managerId" -> "Выберите руководителя";
             case "previous", "quantity" -> "Укажите целое число";
-            case "version" -> "Не указана версия заявки";
+            case "version", "officeVersion" -> "Откройте карточку заново и повторите действие";
             case "id", "itemId", "asset", "assets", "replace" -> "Проверьте выбранную позицию";
             case "page" -> "Проверьте номер страницы";
-            case "token" -> "Неверный ключ формы";
+            case "token" -> "Откройте форму заявки заново";
             default -> "Проверьте значение поля";
         };
         return problem(Problem.invalid(field, message));
     }
 
-    @ExceptionHandler(CannotCreateTransactionException.class)
-    ResponseEntity<?> disconnected(CannotCreateTransactionException e) {
-        log.error("Не удалось открыть транзакцию", e);
+    @ExceptionHandler({CannotCreateTransactionException.class, DataAccessResourceFailureException.class})
+    ResponseEntity<?> disconnected(Exception e) {
+        log.error("Нет соединения с базой", e);
         return problem(new Problem(503, "Нет связи с базой данных. Повторите попытку позже."));
     }
 
@@ -105,10 +125,16 @@ public class Errors {
     }
 
     private Problem duplicate(String constraint) {
-        if ("cp_asset_inventory_no_key".equals(constraint)) {
+        if ("cp_office_name".equals(constraint) || "cp_office_name_key".equals(constraint)) {
+            return Problem.invalid("name", "Такой офис уже есть");
+        }
+        if ("cp_employee_login_key".equals(constraint)) {
+            return Problem.invalid("login", "Этот логин уже занят");
+        }
+        if ("cp_asset_inventory_no_key".equals(constraint) || "cp_inventory_number".equals(constraint)) {
             return Problem.invalid("inventoryNo", "Такой номер уже существует");
         }
-        if ("cp_item_model_kind_key".equals(constraint)) {
+        if ("cp_item_model_kind_key".equals(constraint) || "cp_model_name".equals(constraint)) {
             return Problem.invalid("model", "Модель с таким названием уже есть");
         }
         if ("cp_open_loan".equals(constraint)) {
@@ -124,7 +150,7 @@ public class Errors {
             return null;
         }
         if (e instanceof ErrorResponse error) {
-            return problem(new Problem(error.getStatusCode().value(), "Проверьте параметры запроса"));
+            return problem(new Problem(error.getStatusCode().value(), "Не удалось выполнить действие. Проверьте данные и повторите попытку."));
         }
         log.error("Ошибка обработки запроса", e);
         return problem(new Problem(500, "Ошибка сервера. Проверьте результат операции."));

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Box,
   Cable,
@@ -17,6 +17,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -26,6 +27,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Failure } from './api'
 import type { Period, Row, Status } from './types'
 
+// Номера из таблиц и поиска сравниваем в том же виде, в котором их сохраняет сервер.
+export function normalizeText(value: string) {
+  return value.normalize('NFC').replace(/[\u00a0\u202f\u2007]/g, ' ').trim()
+}
+
 export const statuses = {
   pending: 'На согласовании',
   approved: 'Согласована',
@@ -34,6 +40,7 @@ export const statuses = {
   rejected: 'Отклонена',
   cancelled: 'Отменена',
   expired: 'Срок истёк',
+  voided: 'Выдача аннулирована',
 }
 export const kinds = { device: 'Устройство', equipment: 'Оборудование' }
 export function date(value: string | null, full = false) {
@@ -46,7 +53,7 @@ export function date(value: string | null, full = false) {
     minute: '2-digit',
   })
 }
-export function local(iso: string) {
+export function local(iso: string | number) {
   const d = new Date(iso)
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
@@ -54,7 +61,7 @@ export function period(row: Row) {
   if (row.starts) return date(row.starts, true) + ' – ' + date(row.ends, true)
   return row.kind === 'equipment' ? 'Бессрочно' : 'Без возврата'
 }
-export function StatusTag({ status }: { status: Status | 'expired' }) {
+export function StatusTag({ status }: { status: Status | 'expired' | 'voided' }) {
   const Icon = {
     pending: Clock,
     approved: CircleCheck,
@@ -63,6 +70,7 @@ export function StatusTag({ status }: { status: Status | 'expired' }) {
     rejected: CircleX,
     cancelled: Undo2,
     expired: Clock,
+    voided: Undo2,
   }[status]
   return (
     <Badge
@@ -74,6 +82,8 @@ export function StatusTag({ status }: { status: Status | 'expired' }) {
     </Badge>
   )
 }
+export { Person } from './Person'
+
 function iconFor(model: string) {
   if (/thinkpad|ноутбук/i.test(model)) return Laptop
   if (/dell|монитор/i.test(model)) return Monitor
@@ -98,20 +108,27 @@ export function Choice({
   options,
   onChange,
   className,
+  disabled,
 }: {
   label: string
   id?: string
   value: string
   options: Record<string, string>
+  disabled?: boolean
   onChange: (s: string) => void
   className?: string
 }) {
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} aria-label={label} className={className}>
+    <Select value={value} onValueChange={onChange} disabled={disabled}>
+      <SelectTrigger
+        id={id}
+        aria-label={label}
+        title={options[value]}
+        className={cn('min-w-0 max-w-full [&_[data-slot=select-value]]:block [&_[data-slot=select-value]]:truncate', className)}
+      >
         <SelectValue placeholder={label} />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className="max-w-[90vw] wrap-anywhere">
         {Object.entries(options).map(([v, name]) => (
           <SelectItem key={v} value={v}>
             {name}
@@ -133,24 +150,34 @@ export function Field({
   error?: Failure
 }) {
   return (
-    <div className="grid gap-2 min-w-0">
+    <div className="grid grid-cols-1 gap-2 min-w-0">
       <Label htmlFor={name}>{label}</Label>
       {children}
-      {error?.field === name && (
-        <p className="warn" role="alert">
-          {error.message}
-        </p>
-      )}
+      {error?.field === name && <Message error={error} />}
     </div>
   )
 }
+const minMinutes = 15
+
+export function defaultPeriod(): Period {
+  const now = Date.now()
+  return { starts: local(now), ends: local(now + 24 * 60 * 60 * 1000) }
+}
+
 export function checkPeriod(dates: Period) {
   const starts = new Date(dates.starts)
   const ends = new Date(dates.ends)
-  if (Number.isNaN(starts.getTime())) throw new Failure('Укажите начало периода', 400, 'starts')
-  if (Number.isNaN(ends.getTime())) throw new Failure('Укажите окончание периода', 400, 'ends')
+  if (Number.isNaN(starts.getTime())) throw new Failure('Укажите дату и время начала', 400, 'starts')
+  if (Number.isNaN(ends.getTime())) throw new Failure('Укажите дату и время окончания', 400, 'ends')
+  if (starts.getFullYear() < 1 || starts.getFullYear() > 9999)
+    throw new Failure('Укажите год от 1 до 9999', 400, 'starts')
+  if (ends.getFullYear() < 1 || ends.getFullYear() > 9999)
+    throw new Failure('Укажите год от 1 до 9999', 400, 'ends')
   if (ends <= starts) throw new Failure('Окончание должно быть позже начала', 400, 'ends')
   if (ends <= new Date()) throw new Failure('Указанный период уже закончился', 400, 'ends')
+  if (ends.getTime() - starts.getTime() < minMinutes * 60000) {
+    throw new Failure(`Нельзя выдать оборудование меньше чем на ${minMinutes} минут`, 400, 'ends')
+  }
 }
 
 export function Dates({
@@ -171,12 +198,17 @@ export function Dates({
             min="0001-01-01T00:00"
             max="9999-12-31T23:59"
             id={key}
+            aria-describedby="period-minimum"
+            aria-invalid={error?.field === key}
             required
             value={dates[key]}
             onChange={(e) => change({ ...dates, [key]: e.target.value })}
           />
         </Field>
       ))}
+      <p className="sub col-span-full" id="period-minimum">
+        Минимальный срок выдачи — {minMinutes} минут
+      </p>
     </div>
   )
 }
@@ -190,7 +222,7 @@ export function Modal({ title, children, close }: { title: string; children: Rea
     >
       <DialogContent
         aria-describedby={undefined}
-        className="max-h-[94dvh] overflow-y-auto"
+        className="grid-cols-1 max-h-[94dvh] overflow-y-auto wrap-anywhere"
         onInteractOutside={(e) => e.preventDefault()}
       >
         <DialogHeader>
@@ -216,11 +248,15 @@ export function useAction() {
       setBusy(false)
     }
   }
-  return { busy, error, run }
+  return { busy, error, run, clearError: () => setError(undefined) }
 }
 export function Message({ error }: { error?: Failure }) {
+  const message = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (error?.field) message.current?.scrollIntoView({ block: 'nearest' })
+  }, [error])
   return error ? (
-    <p className="warn" role="alert">
+    <p ref={message} className="warn" role="alert">
       {error.message}
     </p>
   ) : null

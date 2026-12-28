@@ -33,7 +33,8 @@ CREATE TABLE cp_asset (
     inventory_no text NOT NULL UNIQUE CHECK (btrim(inventory_no) <> ''),
     office_id int NOT NULL REFERENCES cp_office,
     item_id int NOT NULL REFERENCES cp_item,
-    working boolean NOT NULL DEFAULT true
+    working boolean NOT NULL DEFAULT true,
+    incomplete boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE cp_request (

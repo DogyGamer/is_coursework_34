@@ -1,10 +1,14 @@
 package ru.itmo.office.requests;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.HexFormat;
 import java.util.UUID;
+import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import org.apache.pdfbox.Loader;
 import org.slf4j.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
@@ -46,28 +50,60 @@ public class ActStore {
         return "acts/" + name;
     }
 
-    // Смотрим на содержимое файла, включая признак конца документа.
     private String extension(byte[] bytes) {
-        if (bytes.length < 20) {
-            throw Problem.invalid("act", "Файл акта повреждён");
-        }
-        if (new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
-            int length = Math.min(1024, bytes.length);
-            String end = new String(bytes, bytes.length - length, length, StandardCharsets.US_ASCII);
-            if (end.contains("startxref") && end.contains("%%EOF")) {
-                return ".pdf";
-            }
-        }
+        if (bytes.length < 20) throw Problem.invalid("act", "Файл акта повреждён");
         HexFormat hex = HexFormat.of();
         String header = hex.formatHex(bytes, 0, 8);
         String footer = hex.formatHex(bytes, bytes.length - 8, bytes.length);
-        if (header.startsWith("ffd8ff") && footer.endsWith("ffd9")) {
-            return ".jpg";
-        }
-        if (header.equals("89504e470d0a1a0a") && footer.equals("49454e44ae426082")) {
-            return ".png";
+        try {
+            if (new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
+                checkPdf(bytes);
+                return ".pdf";
+            }
+            if (header.startsWith("ffd8ff") && footer.endsWith("ffd9")) {
+                checkImage(bytes);
+                return ".jpg";
+            }
+            if (header.equals("89504e470d0a1a0a") && footer.equals("49454e44ae426082")) {
+                checkImage(bytes);
+                return ".png";
+            }
+        } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+            throw Problem.invalid("act", "Не удалось открыть акт. Проверьте файл и приложите его заново");
         }
         throw Problem.invalid("act", "Проверьте файл акта. Поддерживаются PDF, JPEG и PNG");
+    }
+
+    private void checkPdf(byte[] bytes) throws IOException {
+        // PDFBox умеет восстанавливать усечённый PDF. К акту нужен целый файл.
+        int length = Math.min(1024, bytes.length);
+        String end = new String(bytes, bytes.length - length, length, StandardCharsets.US_ASCII);
+        if (!end.contains("startxref") || !end.stripTrailing().endsWith("%%EOF")) {
+            throw Problem.invalid("act", "Файл PDF повреждён");
+        }
+        try (var pdf = Loader.loadPDF(bytes)) {
+            if (!pdf.getPages().iterator().hasNext()) {
+                throw Problem.invalid("act", "В файле PDF нет страниц");
+            }
+        }
+    }
+
+    private void checkImage(byte[] bytes) throws IOException {
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) throw Problem.invalid("act", "Не удалось прочитать изображение");
+            var reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                // Проверяем чтение в уменьшенном разрешении. Сохраняем исходные байты.
+                int step = Math.max(1, Math.max(reader.getWidth(0), reader.getHeight(0)) / 1024);
+                var params = reader.getDefaultReadParam();
+                params.setSourceSubsampling(step, step, 0, 0);
+                reader.read(0, params);
+            } finally {
+                reader.dispose();
+            }
+        }
     }
 
     public boolean exists(String path) {

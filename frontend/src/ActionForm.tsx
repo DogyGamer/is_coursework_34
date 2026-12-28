@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { api, Failure } from './api'
-import { useAction, Choice, Field, Message } from './shared'
+import { useAction, Choice, Field, Message, normalizeText } from './shared'
 import type { Card } from './types'
 
 const actions = {
@@ -18,8 +18,8 @@ const actions = {
   give: { title: 'Оформить выдачу', button: 'Выдать', done: 'Выдача оформлена' },
   confirm: { title: 'Подтвердить получение?', button: 'Получил', done: 'Получение подтверждено' },
   problem: { title: 'Есть проблема', button: 'Отправить', done: 'Проблема зарегистрирована' },
-  notify: { title: 'Сообщить о возврате?', button: 'Сообщить', done: 'Уведомление отправлено' },
-  accept: { title: 'Принять возврат', button: 'Принять', done: 'Возврат принят' },
+  notify: { title: 'Запросить возврат', button: 'Отправить', done: 'Возврат запрошен' },
+  accept: { title: 'Приём возврата', button: 'Принять возврат', done: 'Возврат принят' },
 }
 export type Action = { name: keyof typeof actions; asset?: number; number?: string }
 
@@ -38,7 +38,8 @@ function AssetPicker({
 }) {
   const [query, setQuery] = useState('')
   const checked = (id: number) => selected.some((s) => s.id === id)
-  const visible = choices.filter((a) => a.inventory_no.toLowerCase().includes(query.toLowerCase()))
+  const term = normalizeText(query).toLowerCase()
+  const visible = choices.filter((a) => a.inventory_no.toLowerCase().includes(term))
   return (
     <div className="grid gap-2">
       <div className="flex items-center justify-between">
@@ -75,6 +76,7 @@ function AssetPicker({
 
 export function ActionForm({
   card,
+  office,
   choices,
   action,
   stale,
@@ -82,6 +84,7 @@ export function ActionForm({
   saved,
 }: {
   card: Card
+  office: string
   choices: Option[]
   action: Action
   stale: boolean
@@ -92,7 +95,7 @@ export function ActionForm({
   const { error, busy, run } = useAction()
   const [note, setNote] = useState('')
   const [ticket, setTicket] = useState('')
-  const [inventoryNo, setNumber] = useState('')
+  const [numberChecked, setNumberChecked] = useState(false)
   const [complete, setComplete] = useState('')
   const [working, setWorking] = useState('')
   const [selection, setSelection] = useState<Option[]>([])
@@ -105,13 +108,20 @@ export function ActionForm({
   if (name === 'replace') limit = 1
   const equipment = card.kind === 'equipment'
   const picking = name === 'book' || name === 'replace' || (name === 'give' && equipment && !card.starts)
-  const noteLabel = {
-    approve: 'Комментарий (необязательно)',
-    reject: 'Причина отказа',
-    wait: 'Причина ожидания',
-    problem: 'Описание проблемы',
-    accept: 'Примечание (необязательно)',
+  const notes: Partial<Record<Action['name'], { field: string; label: string }>> = {
+    approve: { field: 'comment', label: 'Комментарий (необязательно)' },
+    reject: { field: 'comment', label: 'Причина отказа' },
+    wait: { field: 'reason', label: 'Причина ожидания' },
+    problem: { field: 'problem', label: 'Описание проблемы' },
+    accept: { field: 'note', label: 'Примечание (необязательно)' },
   }
+  const noteInput = notes[name]
+  const noteError = noteInput && error?.field === noteInput.field
+  const fields: string[] = []
+  if (name === 'give' && equipment) fields.push('act')
+  if (name === 'accept') fields.push('numberChecked', 'complete', 'working')
+  if (name === 'problem') fields.push('ticket')
+  const pickerError = picking && error?.field === 'assets'
   const { title, button, done } = actions[name]
 
   async function submit() {
@@ -147,7 +157,8 @@ export function ActionForm({
             throw new Failure('Размер акта не должен превышать 10 МБ', 400, 'act')
           data.append('act', file)
           const ids = card.starts ? reserved.map((b) => b.asset_id) : selection.map((a) => a.id)
-          for (const id of ids) data.append('assets', String(id))
+          // На большую партию отправляем один список номеров и один акт.
+          data.append('assets', ids.join(','))
         }
         await post('give', data)
         break
@@ -162,11 +173,11 @@ export function ActionForm({
         await post('return/' + asset)
         break
       case 'accept':
-        if (!inventoryNo.trim()) throw new Failure('Сверьте номер на корпусе', 400, 'inventoryNo')
+        if (!numberChecked) throw new Failure('Подтвердите совпадение инвентарного номера', 400, 'numberChecked')
         if (!complete) throw new Failure('Укажите комплектность', 400, 'complete')
         if (!working) throw new Failure('Укажите состояние', 400, 'working')
         await post('accept/' + asset, {
-          inventoryNo,
+          numberChecked,
           complete: complete === 'yes',
           working: working === 'yes',
           note,
@@ -177,6 +188,7 @@ export function ActionForm({
 
   return (
     <form
+      noValidate
       className="stack box p-4 bg-card"
       onSubmit={(e) => {
         e.preventDefault()
@@ -186,7 +198,11 @@ export function ActionForm({
       <h2>
         {title} {number && <span className="font-mono">{number}</span>}
       </h2>
+      {['give', 'book', 'replace'].includes(name) && (
+        <p className="sub">Офис выдачи · {office}</p>
+      )}
       {picking && <AssetPicker selected={selection} change={setSelection} choices={choices} limit={limit} />}
+      {pickerError && <Message error={error} />}
       {!!lost.length && !stale && (
         <div className="notice" role="alert">
           <p>Больше недоступны · {lost.map((a) => a.inventory_no).join(', ')}</p>
@@ -217,15 +233,14 @@ export function ActionForm({
       )}
       {name === 'accept' && (
         <>
-          <Field name="inventoryNo" label="Номер на корпусе" error={error}>
-            <Input
-              required
-              id="inventoryNo"
-              maxLength={80}
-              value={inventoryNo}
-              onChange={(e) => setNumber(e.target.value)}
+          <Label className="cursor-pointer py-1">
+            <Checkbox
+              checked={numberChecked}
+              onCheckedChange={(checked) => setNumberChecked(checked === true)}
             />
-          </Field>
+            Инвентарный номер совпадает
+          </Label>
+          {error?.field === 'numberChecked' && <Message error={error} />}
           <div className="pair">
             <div className="grid gap-1">
               <Choice
@@ -248,8 +263,8 @@ export function ActionForm({
           </div>
         </>
       )}
-      {name in noteLabel && (
-        <Field label={noteLabel[name as keyof typeof noteLabel]} name="note">
+      {noteInput && (
+        <Field label={noteInput.label} name="note">
           <Textarea
             id="note"
             maxLength={2000}
@@ -257,6 +272,7 @@ export function ActionForm({
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
+          {noteError && <Message error={error} />}
         </Field>
       )}
       {name === 'problem' && (
@@ -264,14 +280,12 @@ export function ActionForm({
           <Input id="ticket" maxLength={100} value={ticket} onChange={(e) => setTicket(e.target.value)} />
         </Field>
       )}
-      {error && !['inventoryNo', 'complete', 'working', 'ticket', 'act'].includes(error.field) && (
-        <Message error={error} />
-      )}
+      {error && !pickerError && !noteError && !fields.includes(error.field) && <Message error={error} />}
       <div className="actions">
         <Button type="button" disabled={busy} variant="outline" onClick={close}>
           Назад
         </Button>
-        <Button disabled={busy || stale || !!lost.length}>{button}</Button>
+        <Button disabled={busy || stale || !!lost.length || (name === 'accept' && !numberChecked)}>{button}</Button>
       </div>
     </form>
   )

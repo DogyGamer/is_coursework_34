@@ -5,7 +5,7 @@ export default defineConfig({
   workers: 1,
   timeout: 60000,
   use: {
-    baseURL: process.env.BASE_URL || 'http://127.0.0.1:8080',
+    baseURL: process.env.BASE_URL || 'http://127.0.0.1:26036',
     browserName: (process.env.BROWSER || 'chromium') as 'chromium' | 'firefox' | 'webkit',
     channel: process.env.CHANNEL || undefined,
     locale: 'ru-RU',
